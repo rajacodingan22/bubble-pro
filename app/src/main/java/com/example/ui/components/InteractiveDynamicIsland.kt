@@ -127,6 +127,7 @@ fun InteractiveDynamicIsland(
     onSeekToLyric: (Int) -> Unit,
     onExecuteGesture: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onTogglePreferExternalMedia: (() -> Unit)? = null,
     applyStatusBarPadding: Boolean = true,
     maxAvailableWidthDp: Dp? = null,
 ) {
@@ -140,12 +141,17 @@ fun InteractiveDynamicIsland(
     var gazeBiasX by remember { mutableFloatStateOf(0f) }
     var showAllLyricsInIsland by remember { mutableStateOf(false) }
 
-    val showCompactLyrics = state.isPlaying &&
+    val compactTrackDisplay = if (state.isShowingExternalMedia) {
+        "${state.activeDisplayTrackTitle} • ${state.activeDisplayTrackArtist}"
+    } else {
+        state.currentLyricLine
+    }
+    val showCompactLyrics = state.activeDisplayIsPlaying &&
         !hasToast &&
         !state.isTimerRunning &&
         !state.isStopwatchRunning &&
         state.islandBuilderStyle != com.example.model.IslandBuilderStyle.MINIMAL_PILL &&
-        state.currentLyricLine.isNotBlank()
+        compactTrackDisplay.isNotBlank()
 
     val compactLyricStyle = MaterialTheme.typography.labelMedium.copy(
         fontWeight = FontWeight.SemiBold,
@@ -174,11 +180,11 @@ fun InteractiveDynamicIsland(
         val maxCompactPillWidth = effectiveWidth.coerceIn(220.dp, 404.dp)
         val expandedPillWidth = effectiveWidth.coerceIn(280.dp, 376.dp)
 
-        val measuredLyricWidthDp = remember(state.currentLyricLine, showCompactLyrics) {
+        val measuredLyricWidthDp = remember(compactTrackDisplay, showCompactLyrics) {
             if (!showCompactLyrics) 0.dp
             else with(density) {
                 textMeasurer.measure(
-                    text = state.currentLyricLine,
+                    text = compactTrackDisplay,
                     style = compactLyricStyle,
                     maxLines = 1,
                 ).size.width.toDp()
@@ -196,16 +202,28 @@ fun InteractiveDynamicIsland(
             }
         }
 
+        val wrapCameraGapDp = if (
+            state.islandPlacementMode == com.example.model.IslandPlacementMode.WRAP_CAMERA && !expanded
+        ) {
+            if (state.detectedCenterCutoutWidthDp > 0f) {
+                (state.detectedCenterCutoutWidthDp + 8f).coerceIn(26f, 44f).dp
+            } else {
+                26.dp
+            }
+        } else {
+            0.dp
+        }
+
         val compactWidth = when {
             // Left/right pill padding (20) + mascot (28) + gaps (8+10) + right wave (34) + buffer (12) = 112.dp
-            hasToast -> (measuredToastWidthDp + 112.dp).coerceIn(200.dp, maxCompactPillWidth)
+            hasToast -> (measuredToastWidthDp + 112.dp + wrapCameraGapDp).coerceIn(200.dp, maxCompactPillWidth)
             // + music note icon (13) + note gap (5) = 130.dp
-            showCompactLyrics -> (measuredLyricWidthDp + 130.dp).coerceIn(184.dp, maxCompactPillWidth)
-            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.MINIMAL_PILL -> 168.dp
-            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.DUAL_WIDGET -> 244.dp
-            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.MASCOT_LIVE -> 212.dp
-            else -> 222.dp
-        }
+            showCompactLyrics -> (measuredLyricWidthDp + 130.dp + wrapCameraGapDp).coerceIn(184.dp, maxCompactPillWidth)
+            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.MINIMAL_PILL -> 168.dp + wrapCameraGapDp
+            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.DUAL_WIDGET -> 244.dp + wrapCameraGapDp
+            state.islandBuilderStyle == com.example.model.IslandBuilderStyle.MASCOT_LIVE -> 212.dp + wrapCameraGapDp
+            else -> 222.dp + wrapCameraGapDp
+        }.coerceAtMost(maxCompactPillWidth)
 
         val pillWidth by animateDpAsState(
             targetValue = if (expanded) expandedPillWidth else compactWidth,
@@ -217,11 +235,11 @@ fun InteractiveDynamicIsland(
             animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow * speed),
             label = "islandCorner",
         )
-        val trackGlow = state.currentTrack.glowColor
+        val trackGlow = if (state.isShowingExternalMedia) AccentCyan else state.currentTrack.glowColor
         val borderColor by animateColorAsState(
             targetValue = when {
                 hasToast -> AccentCyan.copy(alpha = 0.78f)
-                expanded && state.isPlaying -> trackGlow.copy(alpha = 0.75f)
+                expanded && state.activeDisplayIsPlaying -> trackGlow.copy(alpha = 0.75f)
                 expanded -> accent.primary.copy(alpha = 0.70f)
                 showCompactLyrics -> trackGlow.copy(alpha = 0.56f)
                 else -> accent.primary.copy(alpha = 0.36f)
@@ -239,8 +257,8 @@ fun InteractiveDynamicIsland(
                 .shadow(
                     elevation = if (expanded || hasToast) 24.dp else 12.dp,
                     shape = shape,
-                    ambientColor = if (state.isPlaying) trackGlow else accent.glow,
-                    spotColor = if (state.isPlaying) trackGlow else accent.primary,
+                    ambientColor = if (state.activeDisplayIsPlaying) trackGlow else accent.glow,
+                    spotColor = if (state.activeDisplayIsPlaying) trackGlow else accent.primary,
                 )
                 .clip(shape)
                 .background(
@@ -306,7 +324,7 @@ fun InteractiveDynamicIsland(
                         BubbiOrbMascot(
                             mood = state.bubbiMood,
                             tapNonce = state.bubbiTapNonce,
-                            isPlayingMusic = state.isPlaying,
+                            isPlayingMusic = state.activeDisplayIsPlaying,
                             animationSpeed = speed,
                             gazeBiasX = gazeBiasX,
                             size = if (expanded) 44.dp else 28.dp,
@@ -322,6 +340,10 @@ fun InteractiveDynamicIsland(
                                 ),
                         )
 
+                        if (wrapCameraGapDp > 0.dp) {
+                            Spacer(modifier = Modifier.width(wrapCameraGapDp))
+                        }
+
                         if (expanded) {
                             Column {
                                 Row(
@@ -329,7 +351,7 @@ fun InteractiveDynamicIsland(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "BUBBI LIVE",
+                                        text = if (state.isShowingExternalMedia) "ANDROID MEDIA" else "BUBBI LIVE",
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             letterSpacing = 0.8.sp,
@@ -364,7 +386,7 @@ fun InteractiveDynamicIsland(
                                     modifier = Modifier.size(13.dp),
                                 )
                                 AnimatedContent(
-                                    targetState = state.currentLyricLine,
+                                    targetState = compactTrackDisplay,
                                     transitionSpec = {
                                         (slideInVertically(tween(260)) { it / 2 } + fadeIn(tween(240)))
                                             .togetherWith(slideOutVertically(tween(200)) { -it / 2 } + fadeOut(tween(180)))
@@ -393,7 +415,7 @@ fun InteractiveDynamicIsland(
                                 com.example.model.IslandBuilderStyle.MUSIC_WAVE -> when {
                                     state.isTimerRunning -> "Timer"
                                     state.isStopwatchRunning -> "Watch"
-                                    state.isPlaying -> state.currentTrack.title
+                                    state.activeDisplayIsPlaying -> state.activeDisplayTrackTitle
                                     else -> "${state.activeWindows.size} Active"
                                 }
                             }
@@ -471,7 +493,7 @@ fun InteractiveDynamicIsland(
                                 }
                                 else -> {
                                     GlowingWaveform(
-                                        isAnimating = state.isPlaying,
+                                        isAnimating = state.activeDisplayIsPlaying,
                                         barCount = 5,
                                         maxBarHeight = 16.dp,
                                         modifier = Modifier.width(34.dp),
@@ -491,7 +513,13 @@ fun InteractiveDynamicIsland(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 12.dp),
+                            .padding(
+                                top = if (state.islandPlacementMode == com.example.model.IslandPlacementMode.WRAP_CAMERA) {
+                                    18.dp
+                                } else {
+                                    12.dp
+                                }
+                            ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         // Mini Now Playing bar inside Dynamic Island with live progress bar
@@ -510,7 +538,7 @@ fun InteractiveDynamicIsland(
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.img_album_good_days),
-                                    contentDescription = state.currentTrack.title,
+                                    contentDescription = state.activeDisplayTrackTitle,
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(RoundedCornerShape(10.dp)),
@@ -519,19 +547,37 @@ fun InteractiveDynamicIsland(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = state.currentTrack.title,
+                                        text = state.activeDisplayTrackTitle,
                                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
                                         color = TextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = state.currentTrack.artist,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = state.activeDisplayTrackArtist,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (state.externalMediaActive && onTogglePreferExternalMedia != null) {
+                                            Text(
+                                                text = if (state.isShowingExternalMedia) "Live" else "Mix",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                                                color = AccentCyan,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(AccentCyan.copy(alpha = 0.16f))
+                                                    .clickable { onTogglePreferExternalMedia() }
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 IconButton(
                                     onClick = onPrevTrack,
@@ -556,8 +602,8 @@ fun InteractiveDynamicIsland(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                        imageVector = if (state.activeDisplayIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (state.activeDisplayIsPlaying) "Pause" else "Play",
                                         tint = Color.White,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -575,14 +621,15 @@ fun InteractiveDynamicIsland(
                                 }
                             }
 
-                            val progressFraction = (state.trackProgressSec.toFloat() / state.trackDurationSec.toFloat()).coerceIn(0f, 1f)
+                            val durationSafe = state.activeDisplayDurationSec.coerceAtLeast(1)
+                            val progressFraction = (state.activeDisplayProgressSec.toFloat() / durationSafe.toFloat()).coerceIn(0f, 1f)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = formatSecondsShort(state.trackProgressSec),
+                                    text = formatSecondsShort(state.activeDisplayProgressSec),
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                     color = TextSecondary,
                                 )
@@ -590,18 +637,18 @@ fun InteractiveDynamicIsland(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(18.dp)
-                                        .pointerInput(state.trackDurationSec) {
+                                        .pointerInput(durationSafe) {
                                             detectTapGestures { offset ->
                                                 val frac = (offset.x / size.width).coerceIn(0f, 1f)
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSeekTrack((frac * state.trackDurationSec).toInt())
+                                                onSeekTrack((frac * durationSafe).toInt())
                                             }
                                         }
-                                        .pointerInput(state.trackDurationSec) {
+                                        .pointerInput(durationSafe) {
                                             detectHorizontalDragGestures { change, _ ->
                                                 change.consume()
                                                 val frac = (change.position.x / size.width).coerceIn(0f, 1f)
-                                                onSeekTrack((frac * state.trackDurationSec).toInt())
+                                                onSeekTrack((frac * durationSafe).toInt())
                                             }
                                         },
                                     contentAlignment = Alignment.CenterStart,
@@ -623,16 +670,16 @@ fun InteractiveDynamicIsland(
                                     }
                                 }
                                 Text(
-                                    text = formatSecondsShort(state.trackDurationSec),
+                                    text = formatSecondsShort(durationSafe),
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                     color = TextSecondary,
                                 )
                             }
                         }
 
-                        // Live Synced Lyrics Card inside Expanded Dynamic Island (supports Full Seekable Sheet)
+                        // Live Synced Lyrics Card inside Expanded Dynamic Island (hidden while syncing external Android player)
                         AnimatedVisibility(
-                            visible = state.currentTrack.lyrics.isNotEmpty(),
+                            visible = !state.isShowingExternalMedia && state.currentTrack.lyrics.isNotEmpty(),
                             enter = fadeIn(tween(220)) + expandVertically(),
                             exit = fadeOut(tween(180)) + shrinkVertically(),
                         ) {

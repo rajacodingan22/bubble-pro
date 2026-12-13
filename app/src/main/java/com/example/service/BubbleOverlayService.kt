@@ -69,10 +69,13 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
 import com.example.model.BubbleProUiState
+import com.example.model.DockShortcutItem
 import com.example.model.FloatingWindowItem
 import com.example.runtime.BubbleRuntimeController
-import com.example.ui.components.AppShortcutTile
+import com.example.runtime.detectDisplayCutoutMetrics
+import com.example.runtime.resolveSystemIslandOffsetDp
 import com.example.ui.components.BubbiOrbMascot
+import com.example.ui.components.DockShortcutBadge
 import com.example.ui.components.FloatingWindowCardContent
 import com.example.ui.components.InteractiveDynamicIsland
 import com.example.ui.theme.AccentCyan
@@ -144,6 +147,7 @@ class BubbleOverlayService :
         }
 
         controller.setSystemOverlayRunning(true)
+        refreshCutoutMetrics()
 
         lifecycleScope.launch {
             controller.uiState.collectLatest { state ->
@@ -157,11 +161,22 @@ class BubbleOverlayService :
                     stopSelf()
                     return@collectLatest
                 }
-                syncIslandOverlay(state.islandActive)
+                syncIslandOverlay(state)
                 syncDockOverlay(state)
                 syncFloatingWindows(state)
             }
         }
+    }
+
+    private fun refreshCutoutMetrics(rootInsets: android.view.WindowInsets? = islandView?.rootWindowInsets) {
+        val metrics = detectDisplayCutoutMetrics(this, rootInsets)
+        controller.updateDisplayCutoutMetrics(
+            safeTopDp = metrics.safeTopDp,
+            cutoutTopDp = metrics.cutoutTopDp,
+            cutoutBottomDp = metrics.cutoutBottomDp,
+            cutoutCenterOffsetXDp = metrics.cutoutCenterOffsetXDp,
+            centerCutoutWidthDp = metrics.centerCutoutWidthDp,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -304,12 +319,25 @@ class BubbleOverlayService :
         }
     }
 
-    private fun syncIslandOverlay(islandActive: Boolean) {
-        if (!islandActive) {
+    private fun syncIslandOverlay(state: BubbleProUiState) {
+        if (!state.islandActive) {
             removeIslandOverlay()
             return
         }
-        if (islandView != null) return
+        val (targetXDp, targetYDp) = resolveSystemIslandOffsetDp(state)
+        val targetXPx = dpToPx(targetXDp.roundToInt())
+        val targetYPx = dpToPx(targetYDp.roundToInt())
+
+        if (islandView != null) {
+            islandParams?.let { cur ->
+                if (cur.x != targetXPx || cur.y != targetYPx) {
+                    cur.x = targetXPx
+                    cur.y = targetYPx
+                    runCatching { windowManager.updateViewLayout(islandView, cur) }
+                }
+            }
+            return
+        }
 
         val (screenW, _) = screenSizePx()
         val screenWidthDp = (screenW / resources.displayMetrics.density).dp
@@ -321,13 +349,19 @@ class BubbleOverlayService :
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dpToPx(6)
+            x = targetXPx
+            y = targetYPx
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val view = createServiceComposeView {
-            val state by controller.uiState.collectAsStateWithLifecycle()
+            val liveState by controller.uiState.collectAsStateWithLifecycle()
             InteractiveDynamicIsland(
-                state = state,
+                state = liveState,
                 onToggleExpanded = controller::toggleIslandExpanded,
                 onSetExpanded = controller::setIslandExpanded,
                 onTapMascot = controller::interactWithBubbiMascot,
@@ -338,15 +372,22 @@ class BubbleOverlayService :
                 onSeekTrack = controller::seekTrackTo,
                 onSeekToLyric = controller::seekToLyricLine,
                 onExecuteGesture = controller::executeMappedGesture,
+                onTogglePreferExternalMedia = controller::togglePreferExternalMedia,
                 applyStatusBarPadding = false,
                 maxAvailableWidthDp = (screenWidthDp - 16.dp).coerceAtLeast(240.dp),
             )
+        }.apply {
+            setOnApplyWindowInsetsListener { _, insets ->
+                refreshCutoutMetrics(insets)
+                insets
+            }
         }
 
         runCatching {
             windowManager.addView(view, params)
             islandView = view
             islandParams = params
+            view.requestApplyInsets()
         }
     }
 
@@ -384,8 +425,8 @@ class BubbleOverlayService :
                     onSetSummoned = { summoned ->
                         controller.summonBubbleDock(summoned)
                     },
-                    onLaunchApp = { app ->
-                        controller.launchFloatingApp(app)
+                    onLaunchShortcut = { shortcut ->
+                        controller.launchDockShortcut(this@BubbleOverlayService, shortcut)
                         controller.summonBubbleDock(false)
                     },
                     onDragStart = {
@@ -488,15 +529,14 @@ class BubbleOverlayService :
                 val view = createServiceComposeView {
                     val liveState by controller.uiState.collectAsStateWithLifecycle()
                     val currentItem = itemState.value
-                    val baseWidth = if (currentItem.isLarge) 326f else 274f
-                    val scaledWidth = (baseWidth * liveState.bubbleSizeScale.coerceIn(0.85f, 1.15f)).dp
-                    val bodyHeight = if (currentItem.isLarge) 248.dp else 156.dp
+                    val scaledWidth = (currentItem.widthDp * liveState.bubbleSizeScale.coerceIn(0.85f, 1.15f)).dp
+                    val bodyHeight = currentItem.heightDp.dp
 
                     FloatingWindowCardContent(
                         window = currentItem,
                         cardWidth = scaledWidth,
                         cardBodyHeight = bodyHeight,
-                        isPlayingMusic = liveState.isPlaying,
+                        isPlayingMusic = liveState.activeDisplayIsPlaying,
                         onTogglePlay = controller::togglePlayPause,
                         onToggleMinimize = { controller.toggleMinimizeWindow(currentItem.id) },
                         onToggleSize = { controller.toggleWindowSize(currentItem.id) },
@@ -509,6 +549,9 @@ class BubbleOverlayService :
                                 host.params.flags = baseOverlayFlags(focusable = focusable)
                                 runCatching { windowManager.updateViewLayout(host.view, host.params) }
                             }
+                        },
+                        onResizeDelta = { dw, dh ->
+                            controller.resizeFloatingWindow(currentItem.id, dw, dh)
                         },
                         onDragDelta = { dx, dy ->
                             floatingHosts[currentItem.id]?.let { host ->
@@ -563,7 +606,7 @@ private fun SystemEdgeDockContent(
     state: BubbleProUiState,
     isRightSide: Boolean,
     onSetSummoned: (Boolean) -> Unit,
-    onLaunchApp: (com.example.model.AppKind) -> Unit,
+    onLaunchShortcut: (DockShortcutItem) -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -644,14 +687,14 @@ private fun SystemEdgeDockContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    state.dockApps.take(4).forEach { app ->
-                        AppShortcutTile(
-                            app = app,
+                    state.customDockShortcuts.take(5).forEach { shortcut ->
+                        DockShortcutBadge(
+                            shortcut = shortcut,
                             size = 38.dp,
                             cornerRadius = 11.dp,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onLaunchApp(app)
+                                onLaunchShortcut(shortcut)
                             },
                         )
                     }

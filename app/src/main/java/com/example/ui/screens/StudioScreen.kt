@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CameraFront
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material3.Icon
@@ -427,6 +428,13 @@ fun StudioScreen(
             iconTint = Color(0xFF93C5FD),
             title = "Icon Packs",
             onClick = { onOpenModal(ActiveModal.STUDIO_ICON_PACKS) },
+        )
+        StudioMenuRow(
+            icon = Icons.Rounded.CameraFront,
+            iconBg = AccentCyan.copy(alpha = 0.20f),
+            iconTint = AccentCyan,
+            title = "Camera Cutout & Position",
+            onClick = { onOpenModal(ActiveModal.ISLAND_PLACEMENT) },
         )
         StudioMenuRow(
             icon = Icons.Rounded.GridView,

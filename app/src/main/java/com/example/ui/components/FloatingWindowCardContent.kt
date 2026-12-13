@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -96,10 +97,12 @@ fun FloatingWindowCardContent(
     onDragStart: () -> Unit = {},
     onDragDelta: (Float, Float) -> Unit = { _, _ -> },
     onDragEnd: () -> Unit = {},
+    onResizeDelta: ((Float, Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalStudioAccent.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
 
     if (window.isMinimized) {
         // Minimized floating bubble head — stays out of the way and taps open immediately
@@ -139,7 +142,7 @@ fun FloatingWindowCardContent(
     var translucentGlass by remember(window.id) { mutableStateOf(false) }
     var ytPlaying by remember(window.id) { mutableStateOf(true) }
     var useLiveWeb by remember(window.id) {
-        mutableStateOf(window.app == AppKind.CHROME || window.app == AppKind.YOUTUBE || window.app == AppKind.MAPS)
+        mutableStateOf(window.app == AppKind.CHROME)
     }
     var keyboardFocused by remember(window.id) { mutableStateOf(false) }
 
@@ -357,7 +360,7 @@ fun FloatingWindowCardContent(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.28f))
+                                    .background(Color.Black.copy(alpha = 0.34f))
                                     .clickable { ytPlaying = !ytPlaying },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -373,6 +376,32 @@ fun FloatingWindowCardContent(
                                         contentDescription = "Toggle Video",
                                         tint = Color.White,
                                         modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            if (onOpenNativeFreeform != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(7.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(Color(0xDD111827))
+                                        .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+                                        .clickable { onOpenNativeFreeform() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open YouTube App",
+                                        tint = AccentCyan,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Open App",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                        color = Color.White,
                                     )
                                 }
                             }
@@ -742,6 +771,48 @@ fun FloatingWindowCardContent(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if (onResizeDelta != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(26.dp)
+                    .pointerInput(window.id) {
+                        detectDragGestures(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val dxDp = dragAmount.x / density.density
+                                val dyDp = dragAmount.y / density.density
+                                onResizeDelta(dxDp, dyDp)
+                            },
+                        )
+                    }
+                    .padding(5.dp),
+                contentAlignment = Alignment.BottomEnd,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeW = 2.dp.toPx()
+                    val pad = 1.dp.toPx()
+                    val path = Path().apply {
+                        moveTo(size.width * 0.25f, size.height - pad)
+                        quadraticTo(
+                            size.width - pad,
+                            size.height - pad,
+                            size.width - pad,
+                            size.height * 0.25f,
+                        )
+                    }
+                    drawPath(
+                        path = path,
+                        color = AccentCyan.copy(alpha = 0.85f),
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                    )
                 }
             }
         }

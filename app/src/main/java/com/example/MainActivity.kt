@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -34,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -41,7 +45,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.IslandPlacementMode
 import com.example.model.NavTab
+import com.example.runtime.detectDisplayCutoutMetrics
+import kotlin.math.roundToInt
 import com.example.ui.components.BubbleBottomBar
 import com.example.ui.components.BubbleProModalHost
 import com.example.ui.components.CosmicBackground
@@ -78,6 +85,8 @@ fun BubbleProApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val hostView = LocalView.current
+    val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -86,11 +95,23 @@ fun BubbleProApp(
         viewModel.refreshSystemPermissions()
     }
 
-    // Re-sync real Android overlay & notification permissions whenever user returns from Settings
-    DisposableEffect(lifecycleOwner) {
+    // Re-sync real Android overlay, notification permissions, and hardware camera cutout metrics
+    DisposableEffect(lifecycleOwner, hostView) {
+        val syncCutout = {
+            val metrics = detectDisplayCutoutMetrics(context, hostView.rootWindowInsets)
+            viewModel.updateDisplayCutoutMetrics(
+                safeTopDp = metrics.safeTopDp,
+                cutoutTopDp = metrics.cutoutTopDp,
+                cutoutBottomDp = metrics.cutoutBottomDp,
+                cutoutCenterOffsetXDp = metrics.cutoutCenterOffsetXDp,
+                centerCutoutWidthDp = metrics.centerCutoutWidthDp,
+            )
+        }
+        syncCutout()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshSystemPermissions()
+                syncCutout()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -117,9 +138,11 @@ fun BubbleProApp(
     }
 
     val popFloatingWindowsAction: () -> Unit = {
-        val target = state.activeWindows.firstOrNull()?.app ?: com.example.model.AppKind.CHROME
+        val target = state.activeWindows.firstOrNull()?.app
+            ?: state.favoriteApps.firstOrNull()
+            ?: com.example.model.AppKind.YOUTUBE
         if (state.overlayWindows.isEmpty()) {
-            viewModel.launchFloatingApp(target)
+            viewModel.launchSmartApp(context, target)
         } else {
             state.overlayWindows.forEach { win ->
                 if (win.isMinimized) viewModel.toggleMinimizeWindow(win.id)
@@ -206,7 +229,7 @@ fun BubbleProApp(
                                         onToggleBubble = viewModel::toggleBubbleActive,
                                         onToggleIsland = viewModel::toggleIslandActive,
                                         onNavigateTab = viewModel::selectTab,
-                                        onLaunchApp = viewModel::launchFloatingApp,
+                                        onLaunchApp = { app -> viewModel.launchSmartApp(context, app) },
                                         onPopFloatingWindows = popFloatingWindowsAction,
                                         onRequestOverlayPermission = {
                                             viewModel.openOverlayPermissionSettings(context)
@@ -214,6 +237,7 @@ fun BubbleProApp(
                                         onFloatToHome = floatToHomeAction,
                                         onOpenModal = { viewModel.openModal(it) },
                                         onTapHeroMascot = viewModel::interactWithBubbiMascot,
+                                        onLaunchShortcut = { sc -> viewModel.launchDockShortcut(context, sc) },
                                         modifier = Modifier.padding(bottom = bottomPad),
                                     )
                                     NavTab.BUBBLE -> BubbleScreen(
@@ -221,8 +245,8 @@ fun BubbleProApp(
                                         onToggleSearch = viewModel::toggleSearchVisibility,
                                         onSearchChange = viewModel::updateSearchQuery,
                                         onNavigateSettings = { viewModel.selectTab(NavTab.SETTINGS) },
-                                        onLaunchApp = viewModel::launchFloatingApp,
-                                        onOpenWindowPreview = viewModel::openWindowPreview,
+                                        onLaunchApp = { app -> viewModel.launchSmartApp(context, app) },
+                                        onOpenWindowPreview = { win -> viewModel.launchFloatingWindowItem(context, win) },
                                         onCloseWindow = viewModel::closeFloatingWindow,
                                         onToggleShowAllWindows = viewModel::toggleShowAllActiveWindows,
                                         onToggleBubbleDock = viewModel::toggleBubbleDock,
@@ -231,6 +255,10 @@ fun BubbleProApp(
                                         },
                                         onFloatToHome = floatToHomeAction,
                                         onOpenModal = { viewModel.openModal(it) },
+                                        onLaunchDockShortcut = { sc -> viewModel.launchDockShortcut(context, sc) },
+                                        onToggleAutoStartOnBoot = viewModel::toggleAutoStartOnBoot,
+                                        onTogglePreferNativeFloatingApps = viewModel::togglePreferNativeFloatingApps,
+                                        onOpenDeveloperFreeformSettings = { viewModel.openDeveloperFreeformSettings(context) },
                                         modifier = Modifier.padding(bottom = bottomPad),
                                     )
                                     NavTab.ISLAND -> IslandScreen(
@@ -247,6 +275,7 @@ fun BubbleProApp(
                                         onToggleStopwatch = viewModel::toggleStopwatch,
                                         onResetStopwatch = viewModel::resetStopwatch,
                                         onOpenModal = viewModel::openModal,
+                                        onTogglePreferExternalMedia = viewModel::togglePreferExternalMedia,
                                         modifier = Modifier.padding(bottom = bottomPad),
                                     )
                                     NavTab.WORKSPACE -> WorkspaceScreen(
@@ -279,6 +308,14 @@ fun BubbleProApp(
                     // Dynamic Island, Edge Dock & Floating Windows system-wide on top of everything.
                     // Render in-app fallback only when overlay permission hasn't been granted yet.
                     if (!state.systemOverlayRunning) {
+                        val isWrapCamera = state.islandPlacementMode == IslandPlacementMode.WRAP_CAMERA
+                        val fallbackXOffsetDp = state.islandOffsetXDp + if (isWrapCamera) state.detectedCutoutCenterOffsetXDp else 0f
+                        val fallbackYOffsetDp = state.islandOffsetYDp + if (isWrapCamera) {
+                            (state.detectedCutoutTopDp - 3f).coerceAtLeast(4f)
+                        } else {
+                            0f
+                        }
+
                         InteractiveDynamicIsland(
                             state = state,
                             onToggleExpanded = viewModel::toggleIslandExpanded,
@@ -291,6 +328,14 @@ fun BubbleProApp(
                             onSeekTrack = viewModel::seekTrackTo,
                             onSeekToLyric = viewModel::seekToLyricLine,
                             onExecuteGesture = viewModel::executeMappedGesture,
+                            onTogglePreferExternalMedia = viewModel::togglePreferExternalMedia,
+                            applyStatusBarPadding = !isWrapCamera,
+                            modifier = Modifier.offset {
+                                IntOffset(
+                                    x = (fallbackXOffsetDp * density.density).roundToInt(),
+                                    y = (fallbackYOffsetDp * density.density).roundToInt(),
+                                )
+                            },
                         )
 
                         FloatingEdgeBubbleDock(
@@ -301,19 +346,22 @@ fun BubbleProApp(
                             tapNonce = state.bubbiTapNonce,
                             animationSpeed = state.animationSpeed,
                             onSetSummoned = viewModel::summonBubbleDock,
-                            onLaunchApp = viewModel::launchFloatingApp,
+                            onLaunchApp = { app -> viewModel.launchSmartApp(context, app) },
+                            dockShortcuts = state.customDockShortcuts,
+                            onLaunchShortcut = { sc -> viewModel.launchDockShortcut(context, sc) },
                         )
 
                         FloatingWindowOverlayLayer(
                             windows = state.overlayWindows,
                             layoutPreset = state.selectedLayoutPreset,
                             sizeScale = state.bubbleSizeScale,
-                            isPlayingMusic = state.isPlaying,
+                            isPlayingMusic = state.activeDisplayIsPlaying,
                             onTogglePlay = viewModel::togglePlayPause,
                             onToggleMinimize = viewModel::toggleMinimizeWindow,
                             onToggleSize = viewModel::toggleWindowSize,
                             onCloseTask = viewModel::closeFloatingWindow,
                             onOpenNativeFreeform = { app -> viewModel.launchNativeAppFreeform(context, app) },
+                            onResizeDelta = viewModel::resizeFloatingWindow,
                         )
                     }
                 }

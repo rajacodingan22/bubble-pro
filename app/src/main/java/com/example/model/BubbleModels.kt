@@ -35,6 +35,26 @@ data class FloatingWindowItem(
     val isPinned: Boolean = true,
     val isMinimized: Boolean = false,
     val isLarge: Boolean = false,
+    val widthDp: Float = 274f,
+    val heightDp: Float = 156f,
+    val customLabel: String? = null,
+    val customPackageName: String? = null,
+) {
+    val displayTitle: String get() = customLabel?.takeIf { it.isNotBlank() } ?: app.title
+    val launchPackage: String? get() = customPackageName?.takeIf { it.isNotBlank() } ?: app.packageName.ifBlank { null }
+}
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val matchingAppKind: AppKind? = null,
+)
+
+data class DockShortcutItem(
+    val id: String,
+    val label: String,
+    val packageName: String? = null,
+    val appKind: AppKind? = null,
 )
 
 enum class BubbiMood(val label: String, val statusText: String) {
@@ -50,6 +70,11 @@ enum class IslandBuilderStyle(val label: String) {
     MASCOT_LIVE("Bubbi Live"),
     MINIMAL_PILL("Minimal Glow"),
     DUAL_WIDGET("Dual Status"),
+}
+
+enum class IslandPlacementMode(val label: String, val subtitle: String) {
+    BELOW_CAMERA("Clear Camera", "Auto sits cleanly below front camera cutout"),
+    WRAP_CAMERA("Wrap Punch-Hole", "Wraps around center camera cutout"),
 }
 
 data class MusicTrack(
@@ -96,6 +121,7 @@ enum class ActiveModal {
     QUICK_CONTROLS,
     COMPATIBILITY,
     EDIT_FAVORITES,
+    ADD_FLOATING_APP,
     ADD_DOCK_APP,
     GESTURE_MAPPING,
     NOTIFICATIONS_PREVIEW,
@@ -105,6 +131,7 @@ enum class ActiveModal {
     STUDIO_ANIMATION,
     STUDIO_ICON_PACKS,
     STUDIO_LAYOUT_PRESETS,
+    ISLAND_PLACEMENT,
     SETTINGS_DETAIL,
     BUBBLE_PRO_PREMIUM,
 }
@@ -114,12 +141,18 @@ data class BubbleProUiState(
     val bubbleActive: Boolean = true,
     val islandActive: Boolean = true,
     val bubbleDockEnabled: Boolean = true,
+    val autoStartOnBoot: Boolean = true,
+    val preferNativeFloatingApps: Boolean = true,
+    val freeformWindowSupported: Boolean = false,
     val isDockSummoned: Boolean = false,
     val searchQuery: String = "",
     val isSearchVisible: Boolean = false,
     val showAllActiveWindows: Boolean = false,
     val favoriteApps: List<AppKind> = listOf(AppKind.YOUTUBE, AppKind.CHROME, AppKind.DISCORD, AppKind.SPOTIFY),
+    val customFavoriteShortcuts: List<DockShortcutItem> = defaultDockShortcuts(),
     val dockApps: List<AppKind> = listOf(AppKind.YOUTUBE, AppKind.CHROME, AppKind.DISCORD, AppKind.SPOTIFY),
+    val customDockShortcuts: List<DockShortcutItem> = defaultDockShortcuts(),
+    val installedApps: List<InstalledAppInfo> = emptyList(),
     val activeWindows: List<FloatingWindowItem> = listOf(
         FloatingWindowItem("w_yt", AppKind.YOUTUBE),
         FloatingWindowItem("w_ch", AppKind.CHROME),
@@ -167,6 +200,14 @@ data class BubbleProUiState(
     val isPlaying: Boolean = true,
     val trackProgressSec: Int = 98,
     val trackDurationSec: Int = 218,
+    val preferExternalMedia: Boolean = true,
+    val externalMediaActive: Boolean = false,
+    val externalMediaTitle: String = "",
+    val externalMediaArtist: String = "",
+    val externalMediaPackage: String = "",
+    val externalMediaPlaying: Boolean = false,
+    val externalMediaProgressSec: Int = 0,
+    val externalMediaDurationSec: Int = 180,
     val timerPresetMinutes: Int = 15,
     val timerSeconds: Int = 15 * 60,
     val isTimerRunning: Boolean = false,
@@ -177,6 +218,16 @@ data class BubbleProUiState(
     val bubbiMood: BubbiMood = BubbiMood.HAPPY,
     val bubbiTapNonce: Int = 0,
     val islandBuilderStyle: IslandBuilderStyle = IslandBuilderStyle.MUSIC_WAVE,
+    val islandPlacementMode: IslandPlacementMode = IslandPlacementMode.BELOW_CAMERA,
+    val exclusiveIslandMode: Boolean = true,
+    val detectedOemIslandFeatureName: String = "Magic Ring / Mini Capsule",
+    val islandOffsetXDp: Float = 0f,
+    val islandOffsetYDp: Float = 0f,
+    val detectedSafeTopDp: Float = 36f,
+    val detectedCutoutTopDp: Float = 8f,
+    val detectedCutoutBottomDp: Float = 34f,
+    val detectedCutoutCenterOffsetXDp: Float = 0f,
+    val detectedCenterCutoutWidthDp: Float = 0f,
     val workspaces: List<WorkspaceProfile> = defaultWorkspaces(),
     val selectedWorkspaceId: String = "daily",
     val appPairs: List<AppPairItem> = listOf(
@@ -210,7 +261,27 @@ data class BubbleProUiState(
     val currentLyricLine: String get() = currentTrack.lyrics[currentLyricIndex]
     val nextLyricLine: String get() = currentTrack.lyrics[(currentLyricIndex + 1) % currentTrack.lyrics.size]
     val activeWorkspace: WorkspaceProfile get() = workspaces.find { it.id == selectedWorkspaceId } ?: workspaces.first()
+
+    val isShowingExternalMedia: Boolean
+        get() = preferExternalMedia && externalMediaActive && externalMediaTitle.isNotBlank()
+    val activeDisplayTrackTitle: String
+        get() = if (isShowingExternalMedia) externalMediaTitle else currentTrack.title
+    val activeDisplayTrackArtist: String
+        get() = if (isShowingExternalMedia) externalMediaArtist.ifBlank { "Android Media" } else currentTrack.artist
+    val activeDisplayIsPlaying: Boolean
+        get() = if (isShowingExternalMedia) externalMediaPlaying else isPlaying
+    val activeDisplayProgressSec: Int
+        get() = if (isShowingExternalMedia) externalMediaProgressSec else trackProgressSec
+    val activeDisplayDurationSec: Int
+        get() = if (isShowingExternalMedia) externalMediaDurationSec.coerceAtLeast(1) else trackDurationSec
 }
+
+fun defaultDockShortcuts(): List<DockShortcutItem> = listOf(
+    DockShortcutItem("app_YOUTUBE", AppKind.YOUTUBE.title, AppKind.YOUTUBE.packageName, AppKind.YOUTUBE),
+    DockShortcutItem("app_CHROME", AppKind.CHROME.title, AppKind.CHROME.packageName, AppKind.CHROME),
+    DockShortcutItem("app_DISCORD", AppKind.DISCORD.title, AppKind.DISCORD.packageName, AppKind.DISCORD),
+    DockShortcutItem("app_SPOTIFY", AppKind.SPOTIFY.title, AppKind.SPOTIFY.packageName, AppKind.SPOTIFY),
+)
 
 private fun defaultWorkspaces(): List<WorkspaceProfile> = listOf(
     WorkspaceProfile(

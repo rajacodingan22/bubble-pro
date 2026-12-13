@@ -58,8 +58,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.drawable.toBitmap
 import com.example.R
 import com.example.model.AppKind
+import com.example.model.DockShortcutItem
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentViolet
 import kotlin.math.PI
@@ -134,6 +139,117 @@ fun AppShortcutTile(
                     )
                 )
         )
+    }
+}
+
+@Composable
+fun DockShortcutBadge(
+    shortcut: DockShortcutItem,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    cornerRadius: Dp = 13.dp,
+    onClick: (() -> Unit)? = null,
+) {
+    if (shortcut.appKind != null) {
+        AppShortcutTile(
+            app = shortcut.appKind,
+            modifier = modifier,
+            size = size,
+            cornerRadius = cornerRadius,
+            onClick = onClick,
+        )
+    } else {
+        PackageAppIconBadge(
+            packageName = shortcut.packageName.orEmpty(),
+            label = shortcut.label,
+            modifier = modifier,
+            size = size,
+            cornerRadius = cornerRadius,
+            onClick = onClick,
+        )
+    }
+}
+
+@Composable
+fun PackageAppIconBadge(
+    packageName: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    cornerRadius: Dp = 13.dp,
+    onClick: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val iconShapeName = com.example.ui.theme.LocalIconShape.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = androidx.compose.runtime.remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && onClick != null) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 560f),
+        label = "pkgTileScale",
+    )
+    val shape = when (iconShapeName) {
+        "Cosmic Circle" -> CircleShape
+        "Rounded Box" -> RoundedCornerShape(cornerRadius * 0.55f)
+        else -> RoundedCornerShape(cornerRadius)
+    }
+    val bitmap: ImageBitmap? = androidx.compose.runtime.remember(packageName) {
+        if (packageName.isBlank()) null
+        else runCatching {
+            context.packageManager.getApplicationIcon(packageName)
+                .toBitmap(width = 128, height = 128)
+                .asImageBitmap()
+        }.getOrNull()
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF28325C), Color(0xFF151C36))
+                )
+            )
+            .border(0.8.dp, Color.White.copy(alpha = 0.24f), shape)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .testTag("dock_pkg_${packageName.ifBlank { label }}")
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onClick()
+                            },
+                        )
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = label,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text(
+                text = label.take(2).uppercase(),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = (size.value * 0.34f).sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = AccentCyan,
+            )
+        }
     }
 }
 

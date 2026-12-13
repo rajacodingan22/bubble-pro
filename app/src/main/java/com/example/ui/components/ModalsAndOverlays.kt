@@ -27,12 +27,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Bolt
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,7 +103,9 @@ import com.example.model.ActiveModal
 import com.example.model.AppKind
 import com.example.model.BubbiMood
 import com.example.model.BubbleProUiState
+import com.example.model.DockShortcutItem
 import com.example.model.FloatingWindowItem
+import com.example.model.IslandPlacementMode
 import com.example.model.LayoutPresetKind
 import com.example.ui.screens.LayoutPresetWireframeCard
 import com.example.ui.theme.AccentCyan
@@ -125,6 +131,7 @@ fun FloatingWindowOverlayLayer(
     onToggleSize: (String) -> Unit,
     onCloseTask: (String) -> Unit,
     onOpenNativeFreeform: (AppKind) -> Unit,
+    onResizeDelta: (String, Float, Float) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     if (windows.isEmpty()) return
@@ -136,12 +143,13 @@ fun FloatingWindowOverlayLayer(
 
         windows.take(2).forEachIndexed { index, window ->
             val baseWidth = when {
-                window.isLarge -> 320f
-                windows.size == 2 && layoutPreset != LayoutPresetKind.STACK_TOP_BOTTOM -> 182f
-                else -> 268f
+                windows.size == 2 && layoutPreset != LayoutPresetKind.STACK_TOP_BOTTOM && !window.isLarge -> {
+                    window.widthDp.coerceAtMost(192f)
+                }
+                else -> window.widthDp
             }
             val cardWidthDp = (baseWidth * sizeScale.coerceIn(0.85f, 1.15f)).dp
-            val bodyHeightDp = if (window.isLarge) 230.dp else 142.dp
+            val bodyHeightDp = window.heightDp.dp
             val cardWpx = with(density) { if (window.isMinimized) 50.dp.toPx() else cardWidthDp.toPx() }
             val cardHpx = with(density) { if (window.isMinimized) 50.dp.toPx() else (bodyHeightDp + 52.dp).toPx() }
 
@@ -174,6 +182,7 @@ fun FloatingWindowOverlayLayer(
                 onToggleSize = { onToggleSize(window.id) },
                 onCloseTask = { onCloseTask(window.id) },
                 onOpenNativeFreeform = { onOpenNativeFreeform(window.app) },
+                onResizeDelta = { dw, dh -> onResizeDelta(window.id, dw, dh) },
             )
         }
     }
@@ -194,6 +203,7 @@ private fun DraggableFloatingWindowCard(
     onToggleSize: () -> Unit,
     onCloseTask: () -> Unit,
     onOpenNativeFreeform: () -> Unit,
+    onResizeDelta: (Float, Float) -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -213,6 +223,7 @@ private fun DraggableFloatingWindowCard(
             onToggleSize = onToggleSize,
             onCloseTask = onCloseTask,
             onOpenNativeFreeform = onOpenNativeFreeform,
+            onResizeDelta = onResizeDelta,
             onDragDelta = { dx, dy ->
                 offsetY = (offsetY + dy).coerceIn(60f, maxBoundY)
                 scope.launch {
@@ -251,6 +262,8 @@ fun FloatingEdgeBubbleDock(
     onSetSummoned: (Boolean) -> Unit,
     onLaunchApp: (AppKind) -> Unit,
     modifier: Modifier = Modifier,
+    dockShortcuts: List<DockShortcutItem> = emptyList(),
+    onLaunchShortcut: ((DockShortcutItem) -> Unit)? = null,
 ) {
     if (!visible) return
 
@@ -436,14 +449,21 @@ fun FloatingEdgeBubbleDock(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    dockApps.take(4).forEach { app ->
-                        AppShortcutTile(
-                            app = app,
+                    val shortcuts = dockShortcuts.ifEmpty {
+                        dockApps.map { DockShortcutItem("app_${it.name}", it.title, it.packageName.ifBlank { null }, it) }
+                    }
+                    shortcuts.take(5).forEach { shortcut ->
+                        DockShortcutBadge(
+                            shortcut = shortcut,
                             size = 38.dp,
                             cornerRadius = 11.dp,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onLaunchApp(app)
+                                if (onLaunchShortcut != null) {
+                                    onLaunchShortcut(shortcut)
+                                } else if (shortcut.appKind != null) {
+                                    onLaunchApp(shortcut.appKind)
+                                }
                                 onSetSummoned(false)
                             },
                         )
@@ -471,9 +491,11 @@ fun BubbleProModalHost(
         containerColor = CosmicBgMid,
         contentColor = TextPrimary,
     ) {
+        val sheetScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(sheetScroll)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -484,6 +506,7 @@ fun BubbleProModalHost(
                     QuickToggleRow("Floating Bubble Engine", state.bubbleActive, viewModel::toggleBubbleActive)
                     QuickToggleRow("Dynamic Island Hub", state.islandActive, viewModel::toggleIslandActive)
                     QuickToggleRow("Bubble Dock Overlay", state.bubbleDockEnabled, viewModel::toggleBubbleDock)
+                    QuickToggleRow("Open Installed Phone Apps (Freeform)", state.preferNativeFloatingApps, viewModel::togglePreferNativeFloatingApps)
                     Button(
                         onClick = {
                             viewModel.clearAllFloatingWindows()
@@ -498,12 +521,13 @@ fun BubbleProModalHost(
                 }
 
                 ActiveModal.COMPATIBILITY -> {
+                    val modalContext = LocalContext.current
                     ModalTitle("Device Compatibility", "Android Multitasking Readiness")
                     listOf(
-                        "Floating Window Overlay API" to "Supported",
+                        "Floating Window Overlay API" to if (state.overlayPermissionGranted) "Granted" else "Needs Permission",
+                        "Android Freeform Multi-Window" to if (state.freeformWindowSupported) "Enabled" else "Needs Dev Toggle",
                         "Dynamic Island Safe Insets" to "Calibrated",
                         "Spring Physics Engine (120Hz)" to "Enabled",
-                        "RAM Overhead Allocation" to "2.8 GB Available",
                     ).forEach { (feature, status) ->
                         BubbleGlassCard(cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                             Row(
@@ -511,51 +535,445 @@ fun BubbleProModalHost(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(feature, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
-                                Text(status, style = MaterialTheme.typography.labelMedium, color = AccentMint)
+                                Text(feature, style = MaterialTheme.typography.bodyLarge, color = TextPrimary, modifier = Modifier.weight(1f))
+                                Text(
+                                    status,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (status == "Needs Dev Toggle" || status == "Needs Permission") Color(0xFFFBBF24) else AccentMint,
+                                )
                             }
+                        }
+                    }
+                    if (!state.freeformWindowSupported) {
+                        Button(
+                            onClick = { viewModel.openDeveloperFreeformSettings(modalContext) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent.primary),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Enable Freeform in Developer Options")
                         }
                     }
                 }
 
                 ActiveModal.EDIT_FAVORITES -> {
-                    ModalTitle("Edit Favorites", "Choose quick launch apps")
-                    AppKind.entries.forEach { app ->
-                        val isFav = app in state.favoriteApps
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .clickable { viewModel.toggleFavoriteApp(app) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppShortcutTile(app = app, size = 36.dp, cornerRadius = 10.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(app.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
-                            if (isFav) {
-                                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = AccentMint)
+                    val modalContext = LocalContext.current
+                    var appFilter by remember { mutableStateOf("") }
+                    ModalTitle("Favorite Floating Apps", "Pick up to 6 apps from your phone or built-in tools")
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        state.customFavoriteShortcuts.forEach { fav ->
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                DockShortcutBadge(
+                                    shortcut = fav,
+                                    size = 44.dp,
+                                    cornerRadius = 12.dp,
+                                    onClick = {
+                                        viewModel.launchDockShortcut(modalContext, fav)
+                                        viewModel.dismissModal()
+                                    },
+                                )
+                                if (state.customFavoriteShortcuts.size > 1) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444))
+                                            .clickable {
+                                                if (fav.appKind != null) {
+                                                    viewModel.toggleFavoriteApp(fav.appKind)
+                                                } else if (!fav.packageName.isNullOrBlank()) {
+                                                    viewModel.toggleInstalledAppInFavorites(
+                                                        com.example.model.InstalledAppInfo(fav.packageName, fav.label, null)
+                                                    )
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove ${fav.label}",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = appFilter,
+                        onValueChange = { appFilter = it },
+                        placeholder = { Text("Search installed apps...", color = TextSecondary) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent.primary,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    val listScroll = rememberScrollState()
+                    val filteredInstalled = state.installedApps.filter {
+                        appFilter.isBlank() || it.label.contains(appFilter, ignoreCase = true)
+                    }
+                    val builtInTools = AppKind.entries.filter { kind ->
+                        (appFilter.isBlank() || kind.title.contains(appFilter, ignoreCase = true)) &&
+                            state.installedApps.none { it.matchingAppKind == kind }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(listScroll),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        builtInTools.forEach { app ->
+                            val isFav = state.customFavoriteShortcuts.any { it.appKind == app }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isFav) 0.12f else 0.06f))
+                                    .clickable { viewModel.toggleFavoriteApp(app) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppShortcutTile(app = app, size = 36.dp, cornerRadius = 10.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("Built-in Tool", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                                if (isFav) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = AccentMint)
+                                }
+                            }
+                        }
+
+                        filteredInstalled.forEach { appInfo ->
+                            val favId = if (appInfo.matchingAppKind != null) {
+                                "app_${appInfo.matchingAppKind.name}"
+                            } else {
+                                "pkg_${appInfo.packageName}"
+                            }
+                            val isFav = state.customFavoriteShortcuts.any { it.id == favId }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isFav) 0.12f else 0.06f))
+                                    .clickable { viewModel.toggleInstalledAppInFavorites(appInfo) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (appInfo.matchingAppKind != null) {
+                                    AppShortcutTile(app = appInfo.matchingAppKind, size = 36.dp, cornerRadius = 10.dp)
+                                } else {
+                                    PackageAppIconBadge(packageName = appInfo.packageName, label = appInfo.label, size = 36.dp, cornerRadius = 10.dp)
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(appInfo.label, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(appInfo.packageName, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (isFav) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = AccentMint)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ActiveModal.ADD_FLOATING_APP -> {
+                    val modalContext = LocalContext.current
+                    var appFilter by remember { mutableStateOf("") }
+                    ModalTitle("Add Floating Window", "Tap any phone app to open it in Floating Window")
+
+                    OutlinedTextField(
+                        value = appFilter,
+                        onValueChange = { appFilter = it },
+                        placeholder = { Text("Search installed phone apps...", color = TextSecondary) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent.primary,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    val listScroll = rememberScrollState()
+                    val filteredInstalled = state.installedApps.filter {
+                        appFilter.isBlank() || it.label.contains(appFilter, ignoreCase = true)
+                    }
+                    val builtInTools = AppKind.entries.filter { kind ->
+                        (appFilter.isBlank() || kind.title.contains(appFilter, ignoreCase = true)) &&
+                            state.installedApps.none { it.matchingAppKind == kind }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(listScroll),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        builtInTools.forEach { app ->
+                            val isActive = state.activeWindows.any { it.app == app && it.customPackageName.isNullOrBlank() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isActive) 0.12f else 0.06f))
+                                    .clickable {
+                                        viewModel.launchSmartApp(modalContext, app)
+                                        viewModel.dismissModal()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppShortcutTile(app = app, size = 38.dp, cornerRadius = 11.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("Built-in Floating Pad", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                                Text(
+                                    text = if (isActive) "Active" else "Float",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isActive) AccentMint else AccentCyan,
+                                )
+                            }
+                        }
+
+                        filteredInstalled.forEach { appInfo ->
+                            val isActive = state.activeWindows.any { it.customPackageName == appInfo.packageName }
+                            val isFav = state.customFavoriteShortcuts.any {
+                                it.packageName == appInfo.packageName ||
+                                    (appInfo.matchingAppKind != null && it.appKind == appInfo.matchingAppKind)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isActive) 0.12f else 0.06f))
+                                    .clickable {
+                                        viewModel.launchInstalledAppAsFloating(modalContext, appInfo)
+                                        viewModel.dismissModal()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (appInfo.matchingAppKind != null) {
+                                    AppShortcutTile(app = appInfo.matchingAppKind, size = 38.dp, cornerRadius = 11.dp)
+                                } else {
+                                    PackageAppIconBadge(packageName = appInfo.packageName, label = appInfo.label, size = 38.dp, cornerRadius = 11.dp)
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(appInfo.label, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Installed Phone App", style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(
+                                    text = if (isFav) "Pinned" else "Pin",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isFav) AccentMint else TextSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable { viewModel.toggleInstalledAppInFavorites(appInfo) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Float",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = AccentCyan,
+                                )
                             }
                         }
                     }
                 }
 
                 ActiveModal.ADD_DOCK_APP -> {
-                    ModalTitle("Add to Bubble Dock", "Select an app shortcut")
-                    AppKind.entries.filterNot { it in state.dockApps }.ifEmpty { AppKind.entries }.forEach { app ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .clickable { viewModel.addAppToDock(app) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppShortcutTile(app = app, size = 36.dp, cornerRadius = 10.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(app.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    val modalContext = LocalContext.current
+                    var appFilter by remember { mutableStateOf("") }
+                    ModalTitle("Edge Bubble Dock Picker", "Pin up to 5 Android apps or tap Float to open now")
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        state.customDockShortcuts.forEach { pinned ->
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                DockShortcutBadge(
+                                    shortcut = pinned,
+                                    size = 44.dp,
+                                    cornerRadius = 12.dp,
+                                    onClick = {
+                                        if (state.customDockShortcuts.size > 1) {
+                                            viewModel.removeDockShortcut(pinned.id)
+                                        }
+                                    },
+                                )
+                                if (state.customDockShortcuts.size > 1) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444))
+                                            .clickable { viewModel.removeDockShortcut(pinned.id) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove ${pinned.label}",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = appFilter,
+                        onValueChange = { appFilter = it },
+                        placeholder = { Text("Search installed apps...", color = TextSecondary) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent.primary,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    val listScroll = rememberScrollState()
+                    val filteredInstalled = state.installedApps.filter {
+                        appFilter.isBlank() || it.label.contains(appFilter, ignoreCase = true)
+                    }
+                    val builtInTools = AppKind.entries.filter { kind ->
+                        (appFilter.isBlank() || kind.title.contains(appFilter, ignoreCase = true)) &&
+                            state.installedApps.none { it.matchingAppKind == kind }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(listScroll),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        builtInTools.forEach { app ->
+                            val isPinned = state.customDockShortcuts.any { it.appKind == app }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isPinned) 0.12f else 0.06f))
+                                    .clickable {
+                                        if (isPinned) viewModel.removeDockShortcut("app_${app.name}")
+                                        else viewModel.addAppToDock(app)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppShortcutTile(app = app, size = 36.dp, cornerRadius = 10.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("Floating Mini Window", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                                Text(
+                                    text = "Float",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AccentCyan,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            viewModel.launchSmartApp(modalContext, app)
+                                            viewModel.dismissModal()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (isPinned) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Pinned", tint = AccentMint)
+                                }
+                            }
+                        }
+
+                        filteredInstalled.forEach { appInfo ->
+                            val shortcutId = if (appInfo.matchingAppKind != null) {
+                                "app_${appInfo.matchingAppKind.name}"
+                            } else {
+                                "pkg_${appInfo.packageName}"
+                            }
+                            val isPinned = state.customDockShortcuts.any { it.id == shortcutId }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = if (isPinned) 0.12f else 0.06f))
+                                    .clickable { viewModel.toggleInstalledAppInDock(appInfo) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (appInfo.matchingAppKind != null) {
+                                    AppShortcutTile(app = appInfo.matchingAppKind, size = 36.dp, cornerRadius = 10.dp)
+                                } else {
+                                    PackageAppIconBadge(packageName = appInfo.packageName, label = appInfo.label, size = 36.dp, cornerRadius = 10.dp)
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(appInfo.label, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (appInfo.matchingAppKind != null) "Installed App + Mini Pad" else appInfo.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "Float",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AccentCyan,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            viewModel.launchInstalledAppAsFloating(modalContext, appInfo)
+                                            viewModel.dismissModal()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (isPinned) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Pinned", tint = AccentMint)
+                                }
+                            }
                         }
                     }
                 }
@@ -759,6 +1177,108 @@ fun BubbleProModalHost(
                     }
                 }
 
+                ActiveModal.ISLAND_PLACEMENT -> {
+                    val modalContext = LocalContext.current
+                    val cutoutStatus = if (state.detectedCenterCutoutWidthDp > 0f) {
+                        "Center camera detected (${state.detectedCenterCutoutWidthDp.roundToInt()}dp • top ${state.detectedCutoutBottomDp.roundToInt()}dp)"
+                    } else {
+                        "Safe status inset: ${state.detectedSafeTopDp.roundToInt()}dp"
+                    }
+                    ModalTitle("Camera Cutout & Position", cutoutStatus)
+
+                    IslandPlacementMode.entries.forEach { mode ->
+                        val selected = state.islandPlacementMode == mode
+                        BubbleGlassCard(
+                            highlighted = selected,
+                            cornerRadius = 15.dp,
+                            contentPadding = PaddingValues(13.dp),
+                            onClick = { viewModel.selectIslandPlacementMode(mode) },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(mode.label, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                    Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.78f))
+                                }
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = AccentMint)
+                                }
+                            }
+                        }
+                    }
+
+                    QuickToggleRow(
+                        label = "Suppress Competing System Popups",
+                        checked = state.exclusiveIslandMode,
+                        onToggle = viewModel::toggleExclusiveIslandMode,
+                    )
+
+                    BubbleGlassCard(
+                        cornerRadius = 15.dp,
+                        contentPadding = PaddingValues(13.dp),
+                        onClick = { viewModel.openOemDynamicIslandSettings(modalContext) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Disable ${state.detectedOemIslandFeatureName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "Android prevents apps from altering OEM system rings silently — tap to turn off phone built-in island in Settings",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Text(
+                                text = "Open",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = AccentCyan,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Horizontal Offset: ${state.islandOffsetXDp.roundToInt()}dp",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                    )
+                    Slider(
+                        value = state.islandOffsetXDp,
+                        onValueChange = { viewModel.updateIslandOffsets(it, state.islandOffsetYDp) },
+                        valueRange = -80f..80f,
+                        colors = SliderDefaults.colors(thumbColor = accent.primary, activeTrackColor = accent.primary),
+                    )
+
+                    Text(
+                        text = "Vertical Offset: ${state.islandOffsetYDp.roundToInt()}dp",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                    )
+                    Slider(
+                        value = state.islandOffsetYDp,
+                        onValueChange = { viewModel.updateIslandOffsets(state.islandOffsetXDp, it) },
+                        valueRange = -30f..70f,
+                        colors = SliderDefaults.colors(thumbColor = AccentCyan, activeTrackColor = AccentCyan),
+                    )
+
+                    OutlinedButton(
+                        onClick = viewModel::resetIslandOffsets,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Reset Camera Alignment", color = TextPrimary)
+                    }
+                }
+
                 ActiveModal.SETTINGS_DETAIL -> {
                     when (state.settingsDetailTitle) {
                         "Permissions" -> {
@@ -817,9 +1337,75 @@ fun BubbleProModalHost(
                                 }
                             }
                             QuickToggleRow(
+                                label = "Suppress Competing System Popups",
+                                checked = state.exclusiveIslandMode,
+                                onToggle = viewModel::toggleExclusiveIslandMode,
+                            )
+                            BubbleGlassCard(
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(13.dp),
+                                onClick = { viewModel.openOemDynamicIslandSettings(modalContext) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Disable ${state.detectedOemIslandFeatureName}", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                        Text(
+                                            text = "Turn off phone built-in Dynamic Bar / Magic Ring in Settings to avoid overlap",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = "Settings",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = AccentCyan,
+                                    )
+                                }
+                            }
+                            QuickToggleRow(
+                                label = "Open Installed Phone Apps (Freeform)",
+                                checked = state.preferNativeFloatingApps,
+                                onToggle = viewModel::togglePreferNativeFloatingApps,
+                            )
+                            BubbleGlassCard(
+                                highlighted = state.freeformWindowSupported,
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(13.dp),
+                                onClick = { viewModel.openDeveloperFreeformSettings(modalContext) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Android Freeform Multi-Window", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                        Text(
+                                            text = if (state.freeformWindowSupported) "Active • Installed apps pop out as native floating windows" else "Tap to enable 'Freeform windows' in Developer Options",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.freeformWindowSupported) AccentMint else TextSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (state.freeformWindowSupported) "Ready" else "Setup",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = AccentCyan,
+                                    )
+                                }
+                            }
+                            QuickToggleRow(
                                 label = "Accessibility Gesture Engine",
                                 checked = state.accessibilityServiceEnabled,
                                 onToggle = viewModel::toggleAccessibilityService,
+                            )
+                            QuickToggleRow(
+                                label = "Auto-Start Overlay on Boot",
+                                checked = state.autoStartOnBoot,
+                                onToggle = viewModel::toggleAutoStartOnBoot,
                             )
                         }
 
@@ -1001,7 +1587,14 @@ private fun QuickToggleRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+            )
             Switch(
                 checked = checked,
                 onCheckedChange = { onToggle() },

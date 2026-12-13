@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CameraFront
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
@@ -100,6 +101,7 @@ fun IslandScreen(
     onResetStopwatch: () -> Unit,
     onOpenModal: (ActiveModal, String) -> Unit,
     modifier: Modifier = Modifier,
+    onTogglePreferExternalMedia: (() -> Unit)? = null,
 ) {
     val accent = LocalStudioAccent.current
     val haptic = LocalHapticFeedback.current
@@ -156,7 +158,7 @@ fun IslandScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_album_good_days),
-                        contentDescription = state.currentTrack.title,
+                        contentDescription = state.activeDisplayTrackTitle,
                         modifier = Modifier
                             .size(62.dp)
                             .clip(RoundedCornerShape(14.dp))
@@ -165,15 +167,33 @@ fun IslandScreen(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${if (state.isShowingExternalMedia) "Android Media" else "Now Playing"} • ${state.activeDisplayTrackArtist}",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (state.externalMediaActive && onTogglePreferExternalMedia != null) {
+                                Text(
+                                    text = if (state.isShowingExternalMedia) "Live" else "Mix",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = AccentCyan,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.Black.copy(alpha = 0.35f))
+                                        .clickable { onTogglePreferExternalMedia() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = "Now Playing • ${state.currentTrack.artist}",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
-                            color = Color.White.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = state.currentTrack.title,
+                            text = state.activeDisplayTrackTitle,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                             maxLines = 1,
@@ -201,8 +221,8 @@ fun IslandScreen(
                                     .testTag("island_play_pause_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                    imageVector = if (state.activeDisplayIsPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (state.activeDisplayIsPlaying) "Pause" else "Play",
                                     tint = Color.White,
                                     modifier = Modifier.size(24.dp),
                                 )
@@ -221,7 +241,7 @@ fun IslandScreen(
                         }
                     }
                     GlowingWaveform(
-                        isAnimating = state.isPlaying,
+                        isAnimating = state.activeDisplayIsPlaying,
                         barCount = 6,
                         maxBarHeight = 28.dp,
                         modifier = Modifier.width(42.dp),
@@ -229,14 +249,15 @@ fun IslandScreen(
                 }
 
                 // Seekable progress scrubber
-                val progressFraction = (state.trackProgressSec.toFloat() / state.trackDurationSec.toFloat()).coerceIn(0f, 1f)
+                val durationSafe = state.activeDisplayDurationSec.coerceAtLeast(1)
+                val progressFraction = (state.activeDisplayProgressSec.toFloat() / durationSafe.toFloat()).coerceIn(0f, 1f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = formatSecondsShort(state.trackProgressSec),
+                        text = formatSecondsShort(state.activeDisplayProgressSec),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = Color.White.copy(alpha = 0.78f),
                     )
@@ -244,18 +265,18 @@ fun IslandScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(18.dp)
-                            .pointerInput(state.trackDurationSec) {
+                            .pointerInput(durationSafe) {
                                 detectTapGestures { offset ->
                                     val frac = (offset.x / size.width).coerceIn(0f, 1f)
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSeekTrack((frac * state.trackDurationSec).toInt())
+                                    onSeekTrack((frac * durationSafe).toInt())
                                 }
                             }
-                            .pointerInput(state.trackDurationSec) {
+                            .pointerInput(durationSafe) {
                                 detectHorizontalDragGestures { change, _ ->
                                     change.consume()
                                     val frac = (change.position.x / size.width).coerceIn(0f, 1f)
-                                    onSeekTrack((frac * state.trackDurationSec).toInt())
+                                    onSeekTrack((frac * durationSafe).toInt())
                                 }
                             },
                         contentAlignment = Alignment.CenterStart,
@@ -277,88 +298,126 @@ fun IslandScreen(
                         }
                     }
                     Text(
-                        text = formatSecondsShort(state.trackDurationSec),
+                        text = formatSecondsShort(durationSafe),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = Color.White.copy(alpha = 0.78f),
                     )
                 }
 
-                // Live Synced Lyric Strip + Expandable Seekable Lyrics Drawer
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.24f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showLyricsDrawer = !showLyricsDrawer
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                if (state.isShowingExternalMedia) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.24f))
+                            .border(1.dp, AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .clickable { onTogglePreferExternalMedia?.invoke() }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = "Synced Lyrics",
-                            tint = AccentCyan,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        AnimatedContent(
-                            targetState = state.currentLyricLine,
-                            transitionSpec = {
-                                (slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(220)))
-                                    .togetherWith(slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(160)))
-                            },
-                            label = "islandScreenLyric",
-                            modifier = Modifier.weight(1f),
-                        ) { lyric ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = "Live Android Media",
+                                tint = AccentCyan,
+                                modifier = Modifier.size(14.dp),
+                            )
                             Text(
-                                text = lyric,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp,
-                                ),
+                                text = "Synced with live Android player",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Icon(
-                            imageVector = if (showLyricsDrawer) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Expand lyrics",
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (onTogglePreferExternalMedia != null) {
+                            Text(
+                                text = "Bubbi Lyrics",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AccentCyan,
+                            )
+                        }
                     }
+                } else {
+                    // Live Synced Lyric Strip + Expandable Seekable Lyrics Drawer
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.24f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLyricsDrawer = !showLyricsDrawer
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = "Synced Lyrics",
+                                tint = AccentCyan,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            AnimatedContent(
+                                targetState = state.currentLyricLine,
+                                transitionSpec = {
+                                    (slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(220)))
+                                        .togetherWith(slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(160)))
+                                },
+                                label = "islandScreenLyric",
+                                modifier = Modifier.weight(1f),
+                            ) { lyric ->
+                                Text(
+                                    text = lyric,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showLyricsDrawer) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Expand lyrics",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
 
-                    AnimatedVisibility(visible = showLyricsDrawer) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            state.currentTrack.lyrics.forEachIndexed { idx, line ->
-                                val isCurrent = idx == state.currentLyricIndex
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isCurrent) Color.White.copy(alpha = 0.20f) else Color.Transparent)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSeekToLyric(idx)
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 12.sp,
-                                        ),
-                                        color = if (isCurrent) AccentCyan else Color.White.copy(alpha = 0.72f),
-                                    )
+                        AnimatedVisibility(visible = showLyricsDrawer) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                state.currentTrack.lyrics.forEachIndexed { idx, line ->
+                                    val isCurrent = idx == state.currentLyricIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isCurrent) Color.White.copy(alpha = 0.20f) else Color.Transparent)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSeekToLyric(idx)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                fontSize = 12.sp,
+                                            ),
+                                            color = if (isCurrent) AccentCyan else Color.White.copy(alpha = 0.72f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -419,6 +478,16 @@ fun IslandScreen(
             onSelectPreset = {},
             accentColor = accent.primary,
             testTag = "island_stopwatch_toggle",
+        )
+
+        // Camera Cutout & Island Position Card
+        IslandInfoCard(
+            icon = Icons.Rounded.CameraFront,
+            iconTint = AccentCyan,
+            badgeBg = AccentCyan.copy(alpha = 0.16f),
+            title = "Camera Cutout & Position",
+            subtitle = "${state.islandPlacementMode.label} • Offset ${state.islandOffsetYDp.toInt()}dp",
+            onClick = { onOpenModal(ActiveModal.ISLAND_PLACEMENT, "Camera Cutout & Position") },
         )
 
         // Gesture Mapping Card

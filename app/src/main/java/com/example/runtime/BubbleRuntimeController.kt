@@ -16,12 +16,16 @@ import com.example.model.AppKind
 import com.example.model.AppPairItem
 import com.example.model.BubbiMood
 import com.example.model.BubbleProUiState
+import com.example.model.DockShortcutItem
 import com.example.model.FloatingWindowItem
+import com.example.model.InstalledAppInfo
 import com.example.model.IslandBuilderStyle
+import com.example.model.IslandPlacementMode
 import com.example.model.LayoutPresetKind
 import com.example.model.NavTab
 import com.example.model.WorkspaceIconType
 import com.example.model.WorkspaceProfile
+import com.example.model.defaultDockShortcuts
 import com.example.service.BubbleOverlayService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +38,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+interface ExternalMediaTransport {
+    fun playPause()
+    fun next()
+    fun previous()
+    fun seekToSeconds(seconds: Int)
+}
 
 class BubbleRuntimeController private constructor(
     private val appContext: Context,
@@ -45,38 +57,60 @@ class BubbleRuntimeController private constructor(
         BubbleProUiState(
             overlayPermissionGranted = Settings.canDrawOverlays(appContext),
             notificationAccessEnabled = isNotificationListenerEnabled(appContext),
+            freeformWindowSupported = isFreeformWindowSupported(appContext),
+            detectedOemIslandFeatureName = detectOemIslandFeatureLabel(),
         )
     )
     val uiState: StateFlow<BubbleProUiState> = _uiState.asStateFlow()
 
     private var toastJob: Job? = null
+    @Volatile
+    private var externalMediaTransport: ExternalMediaTransport? = null
 
     init {
         scope.launch {
             val saved = repository.settingsFlow.first()
             val layout = runCatching { LayoutPresetKind.valueOf(saved.selectedLayoutName) }
                 .getOrDefault(LayoutPresetKind.SPLIT_50_50)
+            val placementMode = runCatching { IslandPlacementMode.valueOf(saved.islandPlacementModeName) }
+                .getOrDefault(IslandPlacementMode.BELOW_CAMERA)
+            val parsedDock = decodeDockShortcuts(saved.pinnedDockPackagesRaw)
+            val parsedFavs = decodeDockShortcuts(saved.pinnedFavoritePackagesRaw)
             _uiState.update {
                 it.copy(
                     bubbleActive = saved.bubbleActive,
                     islandActive = saved.islandActive,
                     bubbleDockEnabled = saved.bubbleDockEnabled,
+                    autoStartOnBoot = saved.autoStartOnBoot,
+                    exclusiveIslandMode = saved.exclusiveIslandMode,
+                    preferNativeFloatingApps = saved.preferNativeFloatingApps,
+                    freeformWindowSupported = isFreeformWindowSupported(appContext),
                     selectedThemeIndex = saved.selectedThemeIndex,
                     selectedWorkspaceId = saved.selectedWorkspaceId,
                     selectedLayoutPreset = layout,
+                    islandPlacementMode = placementMode,
+                    islandOffsetXDp = saved.islandOffsetXDp,
+                    islandOffsetYDp = saved.islandOffsetYDp,
+                    customDockShortcuts = parsedDock.ifEmpty { defaultDockShortcuts() },
+                    dockApps = parsedDock.mapNotNull { sc -> sc.appKind }.ifEmpty { it.dockApps },
+                    customFavoriteShortcuts = parsedFavs.ifEmpty { defaultDockShortcuts() },
+                    favoriteApps = parsedFavs.mapNotNull { sc -> sc.appKind }.ifEmpty { it.favoriteApps },
                     overlayPermissionGranted = Settings.canDrawOverlays(appContext),
                     notificationAccessEnabled = isNotificationListenerEnabled(appContext),
+                    detectedOemIslandFeatureName = detectOemIslandFeatureLabel(),
                 )
             }
             syncOverlayService()
+            loadInstalledApps()
         }
 
-        // Background-resilient 1-second loop for Dynamic Island lyrics, timer & stopwatch across all apps
+        // Background-resilient 1-second loop for Dynamic Island lyrics, external media progress, timer & stopwatch
         scope.launch {
             while (true) {
                 delay(1000L)
                 val current = _uiState.value
-                if (current.isTimerRunning || current.isStopwatchRunning || current.isPlaying) {
+                val tickExternal = current.isShowingExternalMedia && current.externalMediaPlaying
+                if (current.isTimerRunning || current.isStopwatchRunning || current.isPlaying || tickExternal) {
                     _uiState.update { state ->
                         val nextTimer = if (state.isTimerRunning && state.timerSeconds > 0) {
                             state.timerSeconds - 1
@@ -89,16 +123,22 @@ class BubbleRuntimeController private constructor(
                         } else {
                             state.stopwatchSeconds
                         }
-                        val nextTrackProgress = if (state.isPlaying) {
+                        val nextTrackProgress = if (state.isPlaying && !state.isShowingExternalMedia) {
                             if (state.trackProgressSec + 1 >= state.trackDurationSec) 0 else state.trackProgressSec + 1
                         } else {
                             state.trackProgressSec
+                        }
+                        val nextExternalProgress = if (state.isShowingExternalMedia && state.externalMediaPlaying) {
+                            (state.externalMediaProgressSec + 1).coerceAtMost(state.externalMediaDurationSec.coerceAtLeast(1))
+                        } else {
+                            state.externalMediaProgressSec
                         }
                         state.copy(
                             timerSeconds = nextTimer,
                             isTimerRunning = keepTimerRunning,
                             stopwatchSeconds = nextStopwatch,
                             trackProgressSec = nextTrackProgress,
+                            externalMediaProgressSec = nextExternalProgress,
                         )
                     }
                 }
@@ -106,13 +146,69 @@ class BubbleRuntimeController private constructor(
         }
     }
 
+    fun loadInstalledApps() {
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pm = appContext.packageManager
+                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val resolveInfos = pm.queryIntentActivities(intent, 0)
+                    val seen = hashSetOf<String>()
+                    resolveInfos.mapNotNull { ri ->
+                        val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                        if (pkg == appContext.packageName || !seen.add(pkg)) return@mapNotNull null
+                        val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+                        val match = AppKind.entries.find { it.packageName == pkg }
+                        InstalledAppInfo(packageName = pkg, label = label, matchingAppKind = match)
+                    }.sortedBy { it.label.lowercase() }
+                }.getOrElse { emptyList() }
+            }
+            if (loaded.isNotEmpty()) {
+                _uiState.update { it.copy(installedApps = loaded) }
+            }
+        }
+    }
+
+    fun registerExternalMediaTransport(transport: ExternalMediaTransport?) {
+        externalMediaTransport = transport
+    }
+
+    fun updateExternalMediaSession(
+        active: Boolean,
+        title: String,
+        artist: String,
+        packageName: String,
+        isPlaying: Boolean,
+        progressSec: Int,
+        durationSec: Int,
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                externalMediaActive = active && title.isNotBlank(),
+                externalMediaTitle = title,
+                externalMediaArtist = artist,
+                externalMediaPackage = packageName,
+                externalMediaPlaying = isPlaying,
+                externalMediaProgressSec = progressSec.coerceAtLeast(0),
+                externalMediaDurationSec = durationSec.coerceAtLeast(1),
+                bubbiMood = if (active && isPlaying) BubbiMood.MUSIC else state.bubbiMood,
+            )
+        }
+    }
+
+    fun togglePreferExternalMedia() {
+        _uiState.update { it.copy(preferExternalMedia = !it.preferExternalMedia) }
+    }
+
     fun refreshSystemPermissions() {
         val canDraw = Settings.canDrawOverlays(appContext)
         val notifAccess = isNotificationListenerEnabled(appContext)
+        val freeformReady = isFreeformWindowSupported(appContext)
         _uiState.update {
             it.copy(
                 overlayPermissionGranted = canDraw,
                 notificationAccessEnabled = notifAccess,
+                freeformWindowSupported = freeformReady,
             )
         }
         syncOverlayService()
@@ -155,40 +251,214 @@ class BubbleRuntimeController private constructor(
         runCatching { context.startActivity(intent) }
     }
 
-    fun launchNativeAppFreeform(context: Context, app: AppKind) {
-        if (app.packageName.isBlank()) {
-            showIslandToast("${app.title} runs in Floating Window")
+    fun openOemDynamicIslandSettings(context: Context) {
+        val opened = com.example.runtime.openOemDynamicIslandSettings(context)
+        if (opened) {
+            showIslandToast("Turn off ${detectOemIslandFeatureLabel()}")
+        } else {
+            showIslandToast("Open Settings > Special Function")
+        }
+    }
+
+    fun openDeveloperFreeformSettings(context: Context) {
+        val opened = com.example.runtime.openDeveloperFreeformSettings(context)
+        if (opened) {
+            showIslandToast("Enable 'Freeform windows' in Dev Options")
+        } else {
+            showIslandToast("Open Settings > System > Developer Options")
+        }
+    }
+
+    fun isPackageInstalled(context: Context, packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return context.packageManager.getLaunchIntentForPackage(packageName) != null
+    }
+
+    fun resolveInstalledPackage(context: Context, app: AppKind): String? {
+        if (app.packageName.isNotBlank() && isPackageInstalled(context, app.packageName)) {
+            return app.packageName
+        }
+        val titleLower = app.title.lowercase()
+        val matched = _uiState.value.installedApps.firstOrNull { info ->
+            val labelLower = info.label.lowercase()
+            labelLower == titleLower ||
+                (app == AppKind.CALCULATOR && ("calculator" in labelLower || "kalkulator" in labelLower)) ||
+                (app == AppKind.NOTES && ("notes" in labelLower || "catatan" in labelLower || "keep" in labelLower))
+        }?.packageName
+        return matched?.takeIf { isPackageInstalled(context, it) }
+    }
+
+    fun launchSmartApp(context: Context, app: AppKind) {
+        val preferNative = _uiState.value.preferNativeFloatingApps
+        val resolvedPkg = resolveInstalledPackage(context, app)
+        if (preferNative && resolvedPkg != null) {
+            recordActiveWindow(app)
+            launchNativePackageFreeform(context, resolvedPkg, app.title)
+        } else {
+            launchFloatingApp(app)
+        }
+    }
+
+    private fun recordActiveWindow(app: AppKind, customLabel: String? = null, customPkg: String? = null) {
+        _uiState.update { state ->
+            val existing = state.activeWindows.find { win ->
+                if (!customPkg.isNullOrBlank()) win.customPackageName == customPkg
+                else win.customPackageName.isNullOrBlank() && win.app == app
+            }
+            val entry = (existing ?: FloatingWindowItem(
+                id = if (!customPkg.isNullOrBlank()) "w_pkg_${customPkg.hashCode()}_${System.currentTimeMillis()}"
+                else "w_${app.name}_${System.currentTimeMillis()}",
+                app = app,
+                subtitle = "Native Android App",
+                customLabel = customLabel,
+                customPackageName = customPkg,
+            )).copy(
+                subtitle = "Native Android App",
+                customLabel = customLabel ?: existing?.customLabel,
+                customPackageName = customPkg ?: existing?.customPackageName,
+            )
+            state.copy(
+                bubbleActive = true,
+                activeWindows = listOf(entry) + state.activeWindows.filterNot { it.id == entry.id },
+                bubbiMood = BubbiMood.EXCITED,
+                bubbiTapNonce = state.bubbiTapNonce + 1,
+            )
+        }
+        scope.launch { repository.setBubbleActive(true) }
+        syncOverlayService()
+    }
+
+    fun launchInstalledAppAsFloating(context: Context, appInfo: InstalledAppInfo) {
+        if (appInfo.matchingAppKind != null && (!_uiState.value.preferNativeFloatingApps || !isPackageInstalled(context, appInfo.packageName))) {
+            launchFloatingApp(appInfo.matchingAppKind)
             return
         }
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
-        if (launchIntent == null) {
+        recordActiveWindow(
+            app = appInfo.matchingAppKind ?: AppKind.CHROME,
+            customLabel = appInfo.label,
+            customPkg = appInfo.packageName,
+        )
+        launchNativePackageFreeform(context, appInfo.packageName, appInfo.label)
+    }
+
+    fun launchFloatingWindowItem(context: Context, window: FloatingWindowItem) {
+        val pkg = window.customPackageName ?: resolveInstalledPackage(context, window.app)
+        if (_uiState.value.preferNativeFloatingApps && !pkg.isNullOrBlank() && isPackageInstalled(context, pkg)) {
+            recordActiveWindow(window.app, window.customLabel, pkg)
+            launchNativePackageFreeform(context, pkg, window.displayTitle)
+        } else {
+            openWindowPreview(window)
+        }
+    }
+
+    fun launchNativeAppFreeform(context: Context, app: AppKind) {
+        val pkg = resolveInstalledPackage(context, app)
+        if (pkg == null) {
             showIslandToast("${app.title} app not installed")
             return
         }
-        launchIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
+        launchNativePackageFreeform(context, pkg, app.title)
+    }
+
+    fun launchNativePackageFreeform(
+        context: Context,
+        packageName: String,
+        label: String,
+        leftFrac: Float = 0.08f,
+        topFrac: Float = 0.16f,
+        rightFrac: Float = 0.92f,
+        bottomFrac: Float = 0.74f,
+        adjacentSplit: Boolean = false,
+    ) {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent == null) {
+            showIslandToast("$label app not installed")
+            return
+        }
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+            (if (adjacentSplit) Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0)
+        launchIntent.addFlags(flags)
+
+        val dm = context.resources.displayMetrics
+        val boundsRect = Rect(
+            (dm.widthPixels * leftFrac).toInt(),
+            (dm.heightPixels * topFrac).toInt(),
+            (dm.widthPixels * rightFrac).toInt(),
+            (dm.heightPixels * bottomFrac).toInt(),
         )
-        val options = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            ActivityOptions.makeBasic().apply {
-                val dm = context.resources.displayMetrics
-                val left = (dm.widthPixels * 0.10f).toInt()
-                val top = (dm.heightPixels * 0.16f).toInt()
-                val right = (dm.widthPixels * 0.90f).toInt()
-                val bottom = (dm.heightPixels * 0.72f).toInt()
-                setLaunchBounds(Rect(left, top, right, bottom))
+
+        val launchedWithFreeform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val freeformOptions = ActivityOptions.makeBasic().apply {
+                setLaunchBounds(boundsRect)
+                runCatching {
+                    val method = ActivityOptions::class.java.getMethod(
+                        "setLaunchWindowingMode",
+                        Int::class.javaPrimitiveType,
+                    )
+                    method.invoke(this, 5) // WindowConfiguration.WINDOWING_MODE_FREEFORM
+                }
+            }
+            val tryFreeform = runCatching {
+                context.startActivity(launchIntent, freeformOptions.toBundle())
+            }.isSuccess
+
+            if (tryFreeform) {
+                true
+            } else {
+                val boundsOnlyOptions = ActivityOptions.makeBasic().apply {
+                    setLaunchBounds(boundsRect)
+                }
+                runCatching {
+                    context.startActivity(launchIntent, boundsOnlyOptions.toBundle())
+                }.isSuccess
             }
         } else {
-            null
+            false
         }
-        runCatching {
-            if (options != null) {
-                context.startActivity(launchIntent, options.toBundle())
-            } else {
-                context.startActivity(launchIntent)
+
+        if (!launchedWithFreeform) {
+            runCatching {
+                val fallbackIntent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (fallbackIntent != null) {
+                    context.startActivity(fallbackIntent)
+                }
+            }.onFailure {
+                showIslandToast("Unable to open $label")
+                return
             }
-            showIslandToast("${app.title} Multi-Window")
-        }.onFailure {
-            showIslandToast("Unable to pop ${app.title}")
+        }
+
+        val freeformEnabled = isFreeformWindowSupported(context)
+        _uiState.update { it.copy(freeformWindowSupported = freeformEnabled) }
+        showIslandToast(
+            if (freeformEnabled) "$label Floating App" else "$label Opened (Enable Freeform for pop-out)"
+        )
+    }
+
+    fun launchDockShortcut(context: Context, shortcut: DockShortcutItem) {
+        val preferNative = _uiState.value.preferNativeFloatingApps
+        val resolvedPkg = when {
+            !shortcut.packageName.isNullOrBlank() && isPackageInstalled(context, shortcut.packageName) ->
+                shortcut.packageName
+            shortcut.appKind != null -> resolveInstalledPackage(context, shortcut.appKind)
+            else -> null
+        }
+
+        if (preferNative && resolvedPkg != null) {
+            recordActiveWindow(
+                app = shortcut.appKind ?: AppKind.CHROME,
+                customLabel = shortcut.label,
+                customPkg = resolvedPkg,
+            )
+            launchNativePackageFreeform(context, resolvedPkg, shortcut.label)
+        } else if (shortcut.appKind != null) {
+            launchFloatingApp(shortcut.appKind)
+        } else if (!shortcut.packageName.isNullOrBlank()) {
+            recordActiveWindow(AppKind.CHROME, shortcut.label, shortcut.packageName)
+            launchNativePackageFreeform(context, shortcut.packageName, shortcut.label)
         }
     }
 
@@ -250,6 +520,27 @@ class BubbleRuntimeController private constructor(
             )
         }
         scope.launch { repository.setBubbleDockEnabled(next) }
+    }
+
+    fun toggleAutoStartOnBoot() {
+        val next = !_uiState.value.autoStartOnBoot
+        _uiState.update { it.copy(autoStartOnBoot = next) }
+        scope.launch { repository.setAutoStartOnBoot(next) }
+        showIslandToast(if (next) "Auto-Start On Boot Enabled" else "Auto-Start Paused")
+    }
+
+    fun toggleExclusiveIslandMode() {
+        val next = !_uiState.value.exclusiveIslandMode
+        _uiState.update { it.copy(exclusiveIslandMode = next) }
+        scope.launch { repository.setExclusiveIslandMode(next) }
+        showIslandToast(if (next) "Exclusive Island Active" else "System Popups Restored")
+    }
+
+    fun togglePreferNativeFloatingApps() {
+        val next = !_uiState.value.preferNativeFloatingApps
+        _uiState.update { it.copy(preferNativeFloatingApps = next) }
+        scope.launch { repository.setPreferNativeFloatingApps(next) }
+        showIslandToast(if (next) "Native Phone Apps Mode" else "Mini Overlay Cards Mode")
     }
 
     fun summonBubbleDock(summoned: Boolean) {
@@ -352,13 +643,36 @@ class BubbleRuntimeController private constructor(
 
     fun toggleWindowSize(id: String) {
         _uiState.update { state ->
-            val updatedOverlays = state.overlayWindows.map {
-                if (it.id == id) it.copy(isLarge = !it.isLarge) else it
+            fun toggled(item: FloatingWindowItem): FloatingWindowItem {
+                val nextLarge = !item.isLarge
+                return item.copy(
+                    isLarge = nextLarge,
+                    widthDp = if (nextLarge) 326f else 274f,
+                    heightDp = if (nextLarge) 248f else 156f,
+                )
             }
-            val updatedActive = state.activeWindows.map {
-                if (it.id == id) it.copy(isLarge = !it.isLarge) else it
+            state.copy(
+                overlayWindows = state.overlayWindows.map { if (it.id == id) toggled(it) else it },
+                activeWindows = state.activeWindows.map { if (it.id == id) toggled(it) else it },
+            )
+        }
+    }
+
+    fun resizeFloatingWindow(id: String, deltaWidthDp: Float, deltaHeightDp: Float) {
+        _uiState.update { state ->
+            fun resized(item: FloatingWindowItem): FloatingWindowItem {
+                val nextW = (item.widthDp + deltaWidthDp).coerceIn(210f, 360f)
+                val nextH = (item.heightDp + deltaHeightDp).coerceIn(112f, 380f)
+                return item.copy(
+                    widthDp = nextW,
+                    heightDp = nextH,
+                    isLarge = nextW > 300f || nextH > 210f,
+                )
             }
-            state.copy(overlayWindows = updatedOverlays, activeWindows = updatedActive)
+            state.copy(
+                overlayWindows = state.overlayWindows.map { if (it.id == id) resized(it) else it },
+                activeWindows = state.activeWindows.map { if (it.id == id) resized(it) else it },
+            )
         }
     }
 
@@ -370,24 +684,179 @@ class BubbleRuntimeController private constructor(
     }
 
     fun toggleFavoriteApp(app: AppKind) {
-        _uiState.update { state ->
-            val updated = if (app in state.favoriteApps) {
-                if (state.favoriteApps.size > 1) state.favoriteApps - app else state.favoriteApps
-            } else {
-                state.favoriteApps + app
-            }
-            state.copy(favoriteApps = updated)
+        val shortcut = DockShortcutItem(
+            id = "app_${app.name}",
+            label = app.title,
+            packageName = app.packageName.ifBlank { null },
+            appKind = app,
+        )
+        toggleFavoriteShortcut(shortcut)
+    }
+
+    fun toggleInstalledAppInFavorites(appInfo: InstalledAppInfo) {
+        val id = if (appInfo.matchingAppKind != null) {
+            "app_${appInfo.matchingAppKind.name}"
+        } else {
+            "pkg_${appInfo.packageName}"
         }
+        val shortcut = DockShortcutItem(
+            id = id,
+            label = appInfo.label,
+            packageName = appInfo.packageName,
+            appKind = appInfo.matchingAppKind,
+        )
+        toggleFavoriteShortcut(shortcut)
+    }
+
+    fun toggleFavoriteShortcut(shortcut: DockShortcutItem) {
+        _uiState.update { state ->
+            val exists = state.customFavoriteShortcuts.any { it.id == shortcut.id }
+            val updated = if (exists) {
+                if (state.customFavoriteShortcuts.size > 1) {
+                    state.customFavoriteShortcuts.filterNot { it.id == shortcut.id }
+                } else {
+                    state.customFavoriteShortcuts
+                }
+            } else {
+                (listOf(shortcut) + state.customFavoriteShortcuts).take(6)
+            }
+            state.copy(
+                customFavoriteShortcuts = updated,
+                favoriteApps = updated.mapNotNull { it.appKind }.ifEmpty { state.favoriteApps },
+            )
+        }
+        persistFavoriteShortcuts(_uiState.value.customFavoriteShortcuts)
+    }
+
+    private fun persistFavoriteShortcuts(list: List<DockShortcutItem>) {
+        val encoded = list.joinToString("\n") { sc ->
+            if (sc.appKind != null) {
+                "kind|${sc.appKind.name}|${sc.label.replace("|", " ")}"
+            } else {
+                "pkg|${sc.packageName.orEmpty()}|${sc.label.replace("|", " ")}"
+            }
+        }
+        scope.launch { repository.setPinnedFavoritePackagesRaw(encoded) }
     }
 
     fun addAppToDock(app: AppKind) {
+        val shortcut = DockShortcutItem(
+            id = "app_${app.name}",
+            label = app.title,
+            packageName = app.packageName.ifBlank { null },
+            appKind = app,
+        )
+        pinDockShortcut(shortcut)
+    }
+
+    fun toggleInstalledAppInDock(appInfo: InstalledAppInfo) {
+        val id = if (appInfo.matchingAppKind != null) {
+            "app_${appInfo.matchingAppKind.name}"
+        } else {
+            "pkg_${appInfo.packageName}"
+        }
+        val shortcut = DockShortcutItem(
+            id = id,
+            label = appInfo.label,
+            packageName = appInfo.packageName,
+            appKind = appInfo.matchingAppKind,
+        )
+        val exists = _uiState.value.customDockShortcuts.any { it.id == id }
+        if (exists && _uiState.value.customDockShortcuts.size > 1) {
+            removeDockShortcut(id)
+        } else if (!exists) {
+            pinDockShortcut(shortcut)
+        }
+    }
+
+    fun pinDockShortcut(shortcut: DockShortcutItem) {
         _uiState.update { state ->
-            val updated = if (app in state.dockApps) state.dockApps else state.dockApps + app
-            state.copy(dockApps = updated, activeModal = ActiveModal.NONE)
+            val filtered = state.customDockShortcuts.filterNot { it.id == shortcut.id }
+            val updated = (listOf(shortcut) + filtered).take(5)
+            state.copy(
+                customDockShortcuts = updated,
+                dockApps = updated.mapNotNull { it.appKind }.ifEmpty { state.dockApps },
+                activeModal = ActiveModal.NONE,
+            )
+        }
+        persistDockShortcuts(_uiState.value.customDockShortcuts)
+        showIslandToast("${shortcut.label} Pinned")
+    }
+
+    fun removeDockShortcut(id: String) {
+        _uiState.update { state ->
+            if (state.customDockShortcuts.size <= 1) return@update state
+            val updated = state.customDockShortcuts.filterNot { it.id == id }
+            state.copy(
+                customDockShortcuts = updated,
+                dockApps = updated.mapNotNull { it.appKind }.ifEmpty { state.dockApps },
+            )
+        }
+        persistDockShortcuts(_uiState.value.customDockShortcuts)
+    }
+
+    private fun persistDockShortcuts(list: List<DockShortcutItem>) {
+        val encoded = list.joinToString("\n") { sc ->
+            if (sc.appKind != null) {
+                "kind|${sc.appKind.name}|${sc.label.replace("|", " ")}"
+            } else {
+                "pkg|${sc.packageName.orEmpty()}|${sc.label.replace("|", " ")}"
+            }
+        }
+        scope.launch { repository.setPinnedDockPackagesRaw(encoded) }
+    }
+
+    private fun decodeDockShortcuts(raw: String): List<DockShortcutItem> {
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size < 3) return@mapNotNull null
+            when (parts[0]) {
+                "kind" -> {
+                    val kind = runCatching { AppKind.valueOf(parts[1]) }.getOrNull() ?: return@mapNotNull null
+                    DockShortcutItem("app_${kind.name}", kind.title, kind.packageName.ifBlank { null }, kind)
+                }
+                "pkg" -> {
+                    val pkg = parts[1].trim()
+                    if (pkg.isBlank()) return@mapNotNull null
+                    DockShortcutItem("pkg_$pkg", parts[2], pkg, null)
+                }
+                else -> null
+            }
         }
     }
 
     fun launchAppPair(pair: AppPairItem) {
+        val preferNative = _uiState.value.preferNativeFloatingApps
+        val firstPkg = resolveInstalledPackage(appContext, pair.first)
+        val secondPkg = resolveInstalledPackage(appContext, pair.second)
+        if (preferNative && firstPkg != null && secondPkg != null) {
+            recordActiveWindow(pair.first)
+            recordActiveWindow(pair.second)
+            launchNativePackageFreeform(
+                context = appContext,
+                packageName = firstPkg,
+                label = pair.first.title,
+                leftFrac = 0.04f,
+                topFrac = 0.14f,
+                rightFrac = 0.96f,
+                bottomFrac = 0.49f,
+                adjacentSplit = false,
+            )
+            launchNativePackageFreeform(
+                context = appContext,
+                packageName = secondPkg,
+                label = pair.second.title,
+                leftFrac = 0.04f,
+                topFrac = 0.51f,
+                rightFrac = 0.96f,
+                bottomFrac = 0.88f,
+                adjacentSplit = true,
+            )
+            showIslandToast("${pair.label} Native Split")
+            return
+        }
+
         _uiState.update { state ->
             val firstWindow = FloatingWindowItem("pair_${pair.first.name}", pair.first, isMinimized = false)
             val secondWindow = FloatingWindowItem("pair_${pair.second.name}", pair.second, isMinimized = false)
@@ -406,6 +875,17 @@ class BubbleRuntimeController private constructor(
     }
 
     fun togglePlayPause() {
+        val current = _uiState.value
+        if (current.isShowingExternalMedia && externalMediaTransport != null) {
+            externalMediaTransport?.playPause()
+            _uiState.update {
+                it.copy(
+                    externalMediaPlaying = !it.externalMediaPlaying,
+                    bubbiTapNonce = it.bubbiTapNonce + 1,
+                )
+            }
+            return
+        }
         _uiState.update { state ->
             val nextPlaying = !state.isPlaying
             state.copy(
@@ -417,6 +897,12 @@ class BubbleRuntimeController private constructor(
     }
 
     fun nextTrack() {
+        val current = _uiState.value
+        if (current.isShowingExternalMedia && externalMediaTransport != null) {
+            externalMediaTransport?.next()
+            _uiState.update { it.copy(bubbiTapNonce = it.bubbiTapNonce + 1) }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 currentTrackIndex = (state.currentTrackIndex + 1) % state.tracks.size,
@@ -429,6 +915,12 @@ class BubbleRuntimeController private constructor(
     }
 
     fun previousTrack() {
+        val current = _uiState.value
+        if (current.isShowingExternalMedia && externalMediaTransport != null) {
+            externalMediaTransport?.previous()
+            _uiState.update { it.copy(bubbiTapNonce = it.bubbiTapNonce + 1) }
+            return
+        }
         _uiState.update { state ->
             val prev = if (state.currentTrackIndex == 0) state.tracks.lastIndex else state.currentTrackIndex - 1
             state.copy(
@@ -442,6 +934,13 @@ class BubbleRuntimeController private constructor(
     }
 
     fun seekTrackTo(seconds: Int) {
+        val current = _uiState.value
+        if (current.isShowingExternalMedia && externalMediaTransport != null) {
+            val target = seconds.coerceIn(0, current.externalMediaDurationSec.coerceAtLeast(1))
+            externalMediaTransport?.seekToSeconds(target)
+            _uiState.update { it.copy(externalMediaProgressSec = target) }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 trackProgressSec = seconds.coerceIn(0, state.trackDurationSec - 1),
@@ -457,6 +956,7 @@ class BubbleRuntimeController private constructor(
             val baseCycle = (state.trackProgressSec / cycleSec) * cycleSec
             val targetSec = (baseCycle + safeIdx * 4).coerceIn(0, state.trackDurationSec - 1)
             state.copy(
+                preferExternalMedia = false,
                 trackProgressSec = targetSec,
                 isPlaying = true,
                 bubbiMood = BubbiMood.MUSIC,
@@ -644,6 +1144,47 @@ class BubbleRuntimeController private constructor(
         }
     }
 
+    fun updateDisplayCutoutMetrics(
+        safeTopDp: Float,
+        cutoutTopDp: Float,
+        cutoutBottomDp: Float,
+        cutoutCenterOffsetXDp: Float,
+        centerCutoutWidthDp: Float,
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                detectedSafeTopDp = safeTopDp.coerceIn(0f, 96f),
+                detectedCutoutTopDp = cutoutTopDp.coerceIn(0f, 80f),
+                detectedCutoutBottomDp = cutoutBottomDp.coerceIn(0f, 96f),
+                detectedCutoutCenterOffsetXDp = cutoutCenterOffsetXDp.coerceIn(-120f, 120f),
+                detectedCenterCutoutWidthDp = centerCutoutWidthDp.coerceIn(0f, 140f),
+            )
+        }
+    }
+
+    fun selectIslandPlacementMode(mode: IslandPlacementMode) {
+        _uiState.update { it.copy(islandPlacementMode = mode) }
+        scope.launch { repository.setIslandPlacementModeName(mode.name) }
+        showIslandToast(mode.label)
+    }
+
+    fun updateIslandOffsets(xDp: Float, yDp: Float) {
+        val clampedX = xDp.coerceIn(-80f, 80f)
+        val clampedY = yDp.coerceIn(-30f, 70f)
+        _uiState.update {
+            it.copy(
+                islandOffsetXDp = clampedX,
+                islandOffsetYDp = clampedY,
+            )
+        }
+        scope.launch { repository.setIslandOffsets(clampedX, clampedY) }
+    }
+
+    fun resetIslandOffsets() {
+        updateIslandOffsets(0f, 0f)
+        showIslandToast("Position Reset")
+    }
+
     fun updateBubbleScale(scale: Float) {
         _uiState.update { it.copy(bubbleSizeScale = scale) }
     }
@@ -714,6 +1255,7 @@ class BubbleRuntimeController private constructor(
             BubbleProUiState(
                 currentTab = state.currentTab,
                 activeModal = ActiveModal.NONE,
+                installedApps = state.installedApps,
                 overlayPermissionGranted = Settings.canDrawOverlays(appContext),
                 notificationAccessEnabled = isNotificationListenerEnabled(appContext),
                 systemOverlayRunning = state.systemOverlayRunning,
@@ -725,6 +1267,9 @@ class BubbleRuntimeController private constructor(
     }
 
     fun openModal(modal: ActiveModal, detailTitle: String = "") {
+        if (modal == ActiveModal.ADD_DOCK_APP || modal == ActiveModal.ADD_FLOATING_APP || modal == ActiveModal.EDIT_FAVORITES) {
+            loadInstalledApps()
+        }
         _uiState.update { it.copy(activeModal = modal, settingsDetailTitle = detailTitle) }
     }
 

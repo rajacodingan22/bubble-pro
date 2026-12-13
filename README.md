@@ -8,9 +8,9 @@ Universal Multitasking Experience for Android — floating Bubble Dock, Dynamic 
 
 Download APK terbaru di tab **Releases**, lalu install di HP (izinkan "install from unknown source" untuk browser/file manager kamu).
 
-## v1.2.1
+## v1.2.2
 
-Update runtime: BubbleRuntimeController baru, system overlay service diperluas (Dynamic Island, edge Bubble Dock, dan floating windows di atas aplikasi lain), notification listener bridge baru, dan konten kartu floating window yang diperbarui — dibangun dan dirilis dari source repo ini.
+Update terbaru: deteksi display cutout untuk penempatan Dynamic Island yang akurat (`DisplayCutoutUtils`), overlay dipulihkan otomatis setelah boot/update aplikasi (`BootOverlayReceiver`), launcher-app query untuk package visibility Android 11+, serta pembaruan runtime, overlay service, dan layar Home/Bubble/Island/Studio.
 
 ## Build dari source
 

@@ -70,9 +70,11 @@ import com.example.R
 import com.example.model.ActiveModal
 import com.example.model.AppKind
 import com.example.model.BubbleProUiState
+import com.example.model.DockShortcutItem
 import com.example.model.NavTab
 import com.example.ui.components.AppShortcutTile
 import com.example.ui.components.BubbleGlassCard
+import com.example.ui.components.DockShortcutBadge
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentMint
@@ -96,6 +98,7 @@ fun HomeScreen(
     onOpenModal: (ActiveModal) -> Unit,
     onTapHeroMascot: () -> Unit,
     modifier: Modifier = Modifier,
+    onLaunchShortcut: (DockShortcutItem) -> Unit = { it.appKind?.let(onLaunchApp) },
 ) {
     val accent = LocalStudioAccent.current
     val scrollState = rememberScrollState()
@@ -427,7 +430,7 @@ fun HomeScreen(
             }
         }
 
-        // Recent Sessions
+        // Recent Sessions / Floating Apps
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -435,17 +438,17 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Recent Sessions",
+                    text = "Floating Apps",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "See All >",
+                    text = "+ Pick App >",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = accent.primary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onNavigateTab(NavTab.BUBBLE) }
+                        .clickable { onOpenModal(ActiveModal.ADD_FLOATING_APP) }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
@@ -455,22 +458,25 @@ fun HomeScreen(
                 cornerRadius = 20.dp,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                val quickShortcuts = state.customFavoriteShortcuts.ifEmpty {
                     listOf(
                         AppKind.YOUTUBE,
                         AppKind.CHROME,
                         AppKind.DISCORD,
                         AppKind.SPOTIFY,
-                    ).forEach { app ->
-                        AppShortcutTile(
-                            app = app,
+                    ).map { DockShortcutItem("app_${it.name}", it.title, it.packageName.ifBlank { null }, it) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    quickShortcuts.take(4).forEach { shortcut ->
+                        DockShortcutBadge(
+                            shortcut = shortcut,
                             size = 54.dp,
                             cornerRadius = 15.dp,
-                            onClick = { onLaunchApp(app) },
+                            onClick = { onLaunchShortcut(shortcut) },
                         )
                     }
                 }
