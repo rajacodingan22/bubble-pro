@@ -1,0 +1,425 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.ActiveModal
+import com.example.model.AppKind
+import com.example.model.BubbleProUiState
+import com.example.model.FloatingWindowItem
+import com.example.model.NavTab
+import com.example.ui.components.AppShortcutTile
+import com.example.ui.components.BubbleGlassCard
+import com.example.ui.components.FloatingWindowThumbnail
+import com.example.ui.theme.AccentMint
+import com.example.ui.theme.LocalStudioAccent
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun BubbleScreen(
+    state: BubbleProUiState,
+    onToggleSearch: () -> Unit,
+    onSearchChange: (String) -> Unit,
+    onNavigateSettings: () -> Unit,
+    onLaunchApp: (AppKind) -> Unit,
+    onOpenWindowPreview: (FloatingWindowItem) -> Unit,
+    onCloseWindow: (String) -> Unit,
+    onToggleShowAllWindows: () -> Unit,
+    onToggleBubbleDock: () -> Unit,
+    onOpenModal: (ActiveModal) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalStudioAccent.current
+    val scrollState = rememberScrollState()
+
+    val filteredWindows = state.activeWindows.filter {
+        state.searchQuery.isBlank() || it.app.title.contains(state.searchQuery, ignoreCase = true)
+    }
+    val displayedWindows = if (state.showAllActiveWindows || state.searchQuery.isNotBlank()) {
+        filteredWindows
+    } else {
+        filteredWindows.take(2)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Header Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text(
+                    text = "Bubble",
+                    style = MaterialTheme.typography.headlineLarge.copy(fontSize = 27.sp),
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "Your floating tasks",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextSecondary,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircleHeaderButton(
+                    icon = Icons.Rounded.Search,
+                    contentDescription = "Search floating tasks",
+                    onClick = onToggleSearch,
+                    testTag = "bubble_search_button",
+                )
+                CircleHeaderButton(
+                    icon = Icons.Rounded.Settings,
+                    contentDescription = "Bubble Settings",
+                    onClick = onNavigateSettings,
+                    testTag = "bubble_settings_button",
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = state.isSearchVisible) {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Filter floating windows...", color = TextSecondary) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent.primary,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        // Favorites Section
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Favorites",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                )
+                Text(
+                    text = "Edit >",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = AccentMint,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenModal(ActiveModal.EDIT_FAVORITES) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                state.favoriteApps.take(4).forEach { app ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AppShortcutTile(
+                            app = app,
+                            size = 62.dp,
+                            cornerRadius = 17.dp,
+                            onClick = { onLaunchApp(app) },
+                        )
+                        Text(
+                            text = app.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Floating Windows Section
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Active Floating Windows",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                    )
+                    if (filteredWindows.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(accent.primary.copy(alpha = 0.22f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "${filteredWindows.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AccentMint,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = if (state.showAllActiveWindows) "Show Less" else "See All >",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleShowAllWindows)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            if (displayedWindows.isEmpty()) {
+                BubbleGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = if (state.searchQuery.isNotBlank()) "No matching windows" else "Workspace clear",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = if (state.searchQuery.isNotBlank()) "Try another filter keyword." else "Launch a favorite app to float it.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                        }
+                        state.favoriteApps.firstOrNull()?.let { quickApp ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(accent.primary.copy(alpha = 0.28f))
+                                    .border(1.dp, accent.primary.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                    .clickable { onLaunchApp(quickApp) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = "Open ${quickApp.title}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                displayedWindows.forEach { window ->
+                    BubbleGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_window_card_${window.app.name.lowercase()}"),
+                        cornerRadius = 20.dp,
+                        contentPadding = PaddingValues(12.dp),
+                        onClick = { onOpenWindowPreview(window) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FloatingWindowThumbnail(app = window.app)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = window.app.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = window.subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onCloseWindow(window.id) },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.09f))
+                                    .testTag("close_window_${window.app.name.lowercase()}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close ${window.app.title}",
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bubble Dock Section
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Bubble Dock",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Swipe screen edge or double-tap empty space",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = state.bubbleDockEnabled,
+                    onCheckedChange = { onToggleBubbleDock() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = accent.primary,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
+                    ),
+                    modifier = Modifier.testTag("bubble_dock_switch"),
+                )
+            }
+
+            BubbleGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 22.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.dockApps.take(4).forEach { app ->
+                        AppShortcutTile(
+                            app = app,
+                            size = 50.dp,
+                            cornerRadius = 14.dp,
+                            onClick = { onLaunchApp(app) },
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                            .clickable { onOpenModal(ActiveModal.ADD_DOCK_APP) }
+                            .testTag("bubble_dock_add_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add app to Bubble Dock",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+fun CircleHeaderButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = TextPrimary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
