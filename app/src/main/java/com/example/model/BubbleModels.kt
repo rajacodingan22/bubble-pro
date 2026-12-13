@@ -1,5 +1,6 @@
 package com.example.model
 
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 
 enum class NavTab(val label: String) {
@@ -144,6 +145,8 @@ data class BubbleProUiState(
     val autoStartOnBoot: Boolean = true,
     val preferNativeFloatingApps: Boolean = true,
     val freeformWindowSupported: Boolean = false,
+    val freeformWidthFraction: Float = 0.78f,
+    val freeformHeightFraction: Float = 0.56f,
     val isDockSummoned: Boolean = false,
     val searchQuery: String = "",
     val isSearchVisible: Boolean = false,
@@ -197,14 +200,17 @@ data class BubbleProUiState(
         ),
     ),
     val currentTrackIndex: Int = 0,
-    val isPlaying: Boolean = true,
-    val trackProgressSec: Int = 98,
+    val isPlaying: Boolean = false,
+    val trackProgressSec: Int = 0,
     val trackDurationSec: Int = 218,
     val preferExternalMedia: Boolean = true,
+    val autoHideIslandWhenIdle: Boolean = true,
     val externalMediaActive: Boolean = false,
     val externalMediaTitle: String = "",
     val externalMediaArtist: String = "",
     val externalMediaPackage: String = "",
+    val externalMediaAppLabel: String = "",
+    val externalMediaArtwork: Bitmap? = null,
     val externalMediaPlaying: Boolean = false,
     val externalMediaProgressSec: Int = 0,
     val externalMediaDurationSec: Int = 180,
@@ -264,10 +270,31 @@ data class BubbleProUiState(
 
     val isShowingExternalMedia: Boolean
         get() = preferExternalMedia && externalMediaActive && externalMediaTitle.isNotBlank()
+    val hasActiveIslandMediaOrEvent: Boolean
+        get() = isShowingExternalMedia ||
+            isPlaying ||
+            isTimerRunning ||
+            isStopwatchRunning ||
+            !islandToastText.isNullOrBlank() ||
+            isIslandExpanded
+    val shouldShowSystemIsland: Boolean
+        get() = islandActive && (!autoHideIslandWhenIdle || hasActiveIslandMediaOrEvent)
     val activeDisplayTrackTitle: String
-        get() = if (isShowingExternalMedia) externalMediaTitle else currentTrack.title
+        get() = if (isShowingExternalMedia) externalMediaTitle
+        else if (isPlaying) currentTrack.title
+        else if (externalMediaActive && externalMediaTitle.isNotBlank()) externalMediaTitle
+        else "No Media Playing"
     val activeDisplayTrackArtist: String
-        get() = if (isShowingExternalMedia) externalMediaArtist.ifBlank { "Android Media" } else currentTrack.artist
+        get() = if (isShowingExternalMedia) {
+            listOfNotNull(
+                externalMediaAppLabel.takeIf { it.isNotBlank() },
+                externalMediaArtist.takeIf { it.isNotBlank() },
+            ).joinToString(" • ").ifBlank { "Android Media" }
+        } else if (isPlaying) {
+            currentTrack.artist
+        } else {
+            "Play Spotify or media to sync"
+        }
     val activeDisplayIsPlaying: Boolean
         get() = if (isShowingExternalMedia) externalMediaPlaying else isPlaying
     val activeDisplayProgressSec: Int

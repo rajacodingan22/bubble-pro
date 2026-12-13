@@ -189,7 +189,7 @@ fun BubbleProApp(
                     BubbleBottomBar(
                         currentTab = state.currentTab,
                         onSelectTab = viewModel::selectTab,
-                        islandLiveActive = state.islandActive && (state.isPlaying || state.isTimerRunning || state.isStopwatchRunning),
+                        islandLiveActive = state.shouldShowSystemIsland && (state.activeDisplayIsPlaying || state.isTimerRunning || state.isStopwatchRunning),
                         bubblesActiveCount = state.overlayWindows.size,
                     )
                 },
@@ -204,11 +204,11 @@ fun BubbleProApp(
                             .fillMaxSize()
                             .statusBarsPadding(),
                     ) {
-                        // Reserve clean top space for the persistent Dynamic Island pill
+                        // Reserve clean top space for the persistent Dynamic Island pill when visible
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (state.islandActive) 48.dp else 8.dp)
+                                .height(if (state.shouldShowSystemIsland) 48.dp else 8.dp)
                         )
 
                         AnimatedContent(
@@ -276,6 +276,8 @@ fun BubbleProApp(
                                         onResetStopwatch = viewModel::resetStopwatch,
                                         onOpenModal = viewModel::openModal,
                                         onTogglePreferExternalMedia = viewModel::togglePreferExternalMedia,
+                                        onToggleAutoHideIsland = viewModel::toggleAutoHideIslandWhenIdle,
+                                        onOpenNotificationAccess = { viewModel.openNotificationAccessSettings(context) },
                                         modifier = Modifier.padding(bottom = bottomPad),
                                     )
                                     NavTab.WORKSPACE -> WorkspaceScreen(

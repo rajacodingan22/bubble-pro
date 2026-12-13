@@ -1,12 +1,15 @@
 package com.example.runtime
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.Display
 import androidx.compose.ui.graphics.Color
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -84,7 +87,10 @@ class BubbleRuntimeController private constructor(
                     autoStartOnBoot = saved.autoStartOnBoot,
                     exclusiveIslandMode = saved.exclusiveIslandMode,
                     preferNativeFloatingApps = saved.preferNativeFloatingApps,
+                    autoHideIslandWhenIdle = saved.autoHideIslandWhenIdle,
                     freeformWindowSupported = isFreeformWindowSupported(appContext),
+                    freeformWidthFraction = saved.freeformWidthFraction.coerceIn(0.45f, 0.96f),
+                    freeformHeightFraction = saved.freeformHeightFraction.coerceIn(0.35f, 0.88f),
                     selectedThemeIndex = saved.selectedThemeIndex,
                     selectedWorkspaceId = saved.selectedWorkspaceId,
                     selectedLayoutPreset = layout,
@@ -178,6 +184,8 @@ class BubbleRuntimeController private constructor(
         title: String,
         artist: String,
         packageName: String,
+        appLabel: String = "",
+        artwork: Bitmap? = null,
         isPlaying: Boolean,
         progressSec: Int,
         durationSec: Int,
@@ -188,6 +196,8 @@ class BubbleRuntimeController private constructor(
                 externalMediaTitle = title,
                 externalMediaArtist = artist,
                 externalMediaPackage = packageName,
+                externalMediaAppLabel = appLabel,
+                externalMediaArtwork = artwork,
                 externalMediaPlaying = isPlaying,
                 externalMediaProgressSec = progressSec.coerceAtLeast(0),
                 externalMediaDurationSec = durationSec.coerceAtLeast(1),
@@ -328,9 +338,43 @@ class BubbleRuntimeController private constructor(
         syncOverlayService()
     }
 
+    private fun launchMiniOverlayCustomApp(label: String, packageName: String, matchingAppKind: AppKind?) {
+        if (matchingAppKind != null) {
+            launchFloatingApp(matchingAppKind)
+            return
+        }
+        _uiState.update { state ->
+            val existing = state.activeWindows.find { it.customPackageName == packageName }
+            val launched = (existing ?: FloatingWindowItem(
+                id = "w_pkg_${packageName.hashCode()}_${System.currentTimeMillis()}",
+                app = AppKind.CHROME,
+                subtitle = "Mini Floating Overlay",
+                customLabel = label,
+                customPackageName = packageName,
+            )).copy(
+                subtitle = "Mini Floating Overlay",
+                isMinimized = false,
+                customLabel = label,
+                customPackageName = packageName,
+            )
+            val updatedList = listOf(launched) + state.activeWindows.filterNot { it.id == launched.id }
+            val updatedOverlays = (listOf(launched) + state.overlayWindows.filterNot { it.id == launched.id }).take(2)
+            state.copy(
+                bubbleActive = true,
+                activeWindows = updatedList,
+                overlayWindows = updatedOverlays,
+                bubbiMood = BubbiMood.EXCITED,
+                bubbiTapNonce = state.bubbiTapNonce + 1,
+            )
+        }
+        scope.launch { repository.setBubbleActive(true) }
+        syncOverlayService()
+        showIslandToast("$label Floating")
+    }
+
     fun launchInstalledAppAsFloating(context: Context, appInfo: InstalledAppInfo) {
-        if (appInfo.matchingAppKind != null && (!_uiState.value.preferNativeFloatingApps || !isPackageInstalled(context, appInfo.packageName))) {
-            launchFloatingApp(appInfo.matchingAppKind)
+        if (!_uiState.value.preferNativeFloatingApps || !isPackageInstalled(context, appInfo.packageName)) {
+            launchMiniOverlayCustomApp(appInfo.label, appInfo.packageName, appInfo.matchingAppKind)
             return
         }
         recordActiveWindow(
@@ -364,10 +408,10 @@ class BubbleRuntimeController private constructor(
         context: Context,
         packageName: String,
         label: String,
-        leftFrac: Float = 0.08f,
-        topFrac: Float = 0.16f,
-        rightFrac: Float = 0.92f,
-        bottomFrac: Float = 0.74f,
+        leftFrac: Float? = null,
+        topFrac: Float? = null,
+        rightFrac: Float? = null,
+        bottomFrac: Float? = null,
         adjacentSplit: Boolean = false,
     ) {
         val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
@@ -380,17 +424,34 @@ class BubbleRuntimeController private constructor(
             (if (adjacentSplit) Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0)
         launchIntent.addFlags(flags)
 
+        val prefW = _uiState.value.freeformWidthFraction.coerceIn(0.45f, 0.96f)
+        val prefH = _uiState.value.freeformHeightFraction.coerceIn(0.35f, 0.88f)
+        val resolvedLeft = leftFrac ?: ((1f - prefW) / 2f)
+        val resolvedRight = rightFrac ?: (1f - resolvedLeft)
+        val resolvedTop = topFrac ?: ((1f - prefH) * 0.42f)
+        val resolvedBottom = bottomFrac ?: (resolvedTop + prefH).coerceAtMost(0.94f)
+
         val dm = context.resources.displayMetrics
         val boundsRect = Rect(
-            (dm.widthPixels * leftFrac).toInt(),
-            (dm.heightPixels * topFrac).toInt(),
-            (dm.widthPixels * rightFrac).toInt(),
-            (dm.heightPixels * bottomFrac).toInt(),
+            (dm.widthPixels * resolvedLeft).toInt(),
+            (dm.heightPixels * resolvedTop).toInt(),
+            (dm.widthPixels * resolvedRight).toInt(),
+            (dm.heightPixels * resolvedBottom).toInt(),
         )
 
         val launchedWithFreeform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val freeformOptions = ActivityOptions.makeBasic().apply {
                 setLaunchBounds(boundsRect)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { setLaunchDisplayId(Display.DEFAULT_DISPLAY) }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && context !is Activity) {
+                    runCatching {
+                        setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    }
+                }
                 runCatching {
                     val method = ActivityOptions::class.java.getMethod(
                         "setLaunchWindowingMode",
@@ -408,6 +469,9 @@ class BubbleRuntimeController private constructor(
             } else {
                 val boundsOnlyOptions = ActivityOptions.makeBasic().apply {
                     setLaunchBounds(boundsRect)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { setLaunchDisplayId(Display.DEFAULT_DISPLAY) }
+                    }
                 }
                 runCatching {
                     context.startActivity(launchIntent, boundsOnlyOptions.toBundle())
@@ -434,7 +498,11 @@ class BubbleRuntimeController private constructor(
         val freeformEnabled = isFreeformWindowSupported(context)
         _uiState.update { it.copy(freeformWindowSupported = freeformEnabled) }
         showIslandToast(
-            if (freeformEnabled) "$label Floating App" else "$label Opened (Enable Freeform for pop-out)"
+            if (freeformEnabled) {
+                "$label Opened (Reboot or use XOS Smart Panel if fullscreen)"
+            } else {
+                "$label Opened (Enable Freeform for pop-out)"
+            }
         )
     }
 
@@ -457,8 +525,7 @@ class BubbleRuntimeController private constructor(
         } else if (shortcut.appKind != null) {
             launchFloatingApp(shortcut.appKind)
         } else if (!shortcut.packageName.isNullOrBlank()) {
-            recordActiveWindow(AppKind.CHROME, shortcut.label, shortcut.packageName)
-            launchNativePackageFreeform(context, shortcut.packageName, shortcut.label)
+            launchMiniOverlayCustomApp(shortcut.label, shortcut.packageName, null)
         }
     }
 
@@ -541,6 +608,13 @@ class BubbleRuntimeController private constructor(
         _uiState.update { it.copy(preferNativeFloatingApps = next) }
         scope.launch { repository.setPreferNativeFloatingApps(next) }
         showIslandToast(if (next) "Native Phone Apps Mode" else "Mini Overlay Cards Mode")
+    }
+
+    fun toggleAutoHideIslandWhenIdle() {
+        val next = !_uiState.value.autoHideIslandWhenIdle
+        _uiState.update { it.copy(autoHideIslandWhenIdle = next) }
+        scope.launch { repository.setAutoHideIslandWhenIdle(next) }
+        showIslandToast(if (next) "Island Auto-Hides When Idle" else "Island Always Visible")
     }
 
     fun summonBubbleDock(summoned: Boolean) {
@@ -658,11 +732,23 @@ class BubbleRuntimeController private constructor(
         }
     }
 
+    fun updateFreeformBounds(widthFrac: Float, heightFrac: Float) {
+        val clampedW = widthFrac.coerceIn(0.45f, 0.96f)
+        val clampedH = heightFrac.coerceIn(0.35f, 0.88f)
+        _uiState.update {
+            it.copy(
+                freeformWidthFraction = clampedW,
+                freeformHeightFraction = clampedH,
+            )
+        }
+        scope.launch { repository.setFreeformBounds(clampedW, clampedH) }
+    }
+
     fun resizeFloatingWindow(id: String, deltaWidthDp: Float, deltaHeightDp: Float) {
         _uiState.update { state ->
             fun resized(item: FloatingWindowItem): FloatingWindowItem {
-                val nextW = (item.widthDp + deltaWidthDp).coerceIn(210f, 360f)
-                val nextH = (item.heightDp + deltaHeightDp).coerceIn(112f, 380f)
+                val nextW = (item.widthDp + deltaWidthDp).coerceIn(190f, 410f)
+                val nextH = (item.heightDp + deltaHeightDp).coerceIn(112f, 440f)
                 return item.copy(
                     widthDp = nextW,
                     heightDp = nextH,
@@ -1258,6 +1344,8 @@ class BubbleRuntimeController private constructor(
                 installedApps = state.installedApps,
                 overlayPermissionGranted = Settings.canDrawOverlays(appContext),
                 notificationAccessEnabled = isNotificationListenerEnabled(appContext),
+                freeformWindowSupported = isFreeformWindowSupported(appContext),
+                detectedOemIslandFeatureName = detectOemIslandFeatureLabel(),
                 systemOverlayRunning = state.systemOverlayRunning,
                 lastBackupLabel = "Restored to Defaults",
             )

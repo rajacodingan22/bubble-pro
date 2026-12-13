@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -34,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -50,7 +53,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.Lifecycle
@@ -112,6 +117,7 @@ class BubbleOverlayService :
     private var dockView: ComposeView? = null
     private var dockParams: WindowManager.LayoutParams? = null
     private var dockRightSide = true
+    private var dockYFraction = 0.46f
     private var dockOffsetY = 0
     private var isDraggingDock = false
 
@@ -135,7 +141,7 @@ class BubbleOverlayService :
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         controller = BubbleRuntimeController.getInstance(applicationContext)
         val (_, screenH) = screenSizePx()
-        dockOffsetY = (screenH * 0.48f).roundToInt()
+        dockOffsetY = computeDockY(screenH)
 
         createNotificationChannel()
         startForegroundSafely()
@@ -166,6 +172,30 @@ class BubbleOverlayService :
                 syncFloatingWindows(state)
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val (screenW, screenH) = screenSizePx()
+        dockOffsetY = computeDockY(screenH)
+        dockParams?.let { cur ->
+            cur.y = dockOffsetY
+            runCatching { windowManager.updateViewLayout(dockView, cur) }
+        }
+        floatingHosts.values.forEach { host ->
+            val maxX = (screenW - dpToPx(120)).coerceAtLeast(dpToPx(16))
+            val maxY = (screenH - dpToPx(84)).coerceAtLeast(dpToPx(24))
+            host.params.x = host.params.x.coerceIn(0, maxX)
+            host.params.y = host.params.y.coerceIn(dpToPx(16), maxY)
+            runCatching { windowManager.updateViewLayout(host.view, host.params) }
+        }
+        refreshCutoutMetrics()
+    }
+
+    private fun computeDockY(screenH: Int): Int {
+        val minY = dpToPx(40)
+        val maxY = (screenH - dpToPx(96)).coerceAtLeast(minY)
+        return (screenH * dockYFraction).roundToInt().coerceIn(minY, maxY)
     }
 
     private fun refreshCutoutMetrics(rootInsets: android.view.WindowInsets? = islandView?.rootWindowInsets) {
@@ -285,6 +315,14 @@ class BubbleOverlayService :
         return flags
     }
 
+    private fun WindowManager.LayoutParams.applyImmersiveCutoutMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
     private fun createServiceComposeView(content: @Composable () -> Unit): ComposeView {
         return ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@BubbleOverlayService)
@@ -320,7 +358,7 @@ class BubbleOverlayService :
     }
 
     private fun syncIslandOverlay(state: BubbleProUiState) {
-        if (!state.islandActive) {
+        if (!state.shouldShowSystemIsland) {
             removeIslandOverlay()
             return
         }
@@ -415,6 +453,7 @@ class BubbleOverlayService :
                 gravity = Gravity.TOP or (if (dockRightSide) Gravity.END else Gravity.START)
                 x = if (state.isDockSummoned) dpToPx(8) else 0
                 y = dockOffsetY
+                applyImmersiveCutoutMode()
             }
 
             val view = createServiceComposeView {
@@ -425,9 +464,23 @@ class BubbleOverlayService :
                     onSetSummoned = { summoned ->
                         controller.summonBubbleDock(summoned)
                     },
+                    onToggleOverlayMode = {
+                        controller.togglePreferNativeFloatingApps()
+                    },
                     onLaunchShortcut = { shortcut ->
                         controller.launchDockShortcut(this@BubbleOverlayService, shortcut)
                         controller.summonBubbleDock(false)
+                    },
+                    onTuckedVerticalDrag = { dy ->
+                        val (_, screenH) = screenSizePx()
+                        val minY = dpToPx(40)
+                        val maxY = (screenH - dpToPx(96)).coerceAtLeast(minY)
+                        dockOffsetY = (dockOffsetY + dy.roundToInt()).coerceIn(minY, maxY)
+                        dockYFraction = (dockOffsetY.toFloat() / screenH.coerceAtLeast(1)).coerceIn(0.1f, 0.88f)
+                        dockParams?.let { cur ->
+                            cur.y = dockOffsetY
+                            runCatching { windowManager.updateViewLayout(dockView, cur) }
+                        }
                     },
                     onDragStart = {
                         isDraggingDock = true
@@ -442,8 +495,11 @@ class BubbleOverlayService :
                         val cur = dockParams ?: return@SystemEdgeDockContent
                         val (screenW, screenH) = screenSizePx()
                         val viewWidth = dockView?.width?.takeIf { it > 0 } ?: dpToPx(56)
+                        val minY = dpToPx(40)
+                        val maxY = (screenH - dpToPx(96)).coerceAtLeast(minY)
                         cur.x = (cur.x + dx.roundToInt()).coerceIn(0, (screenW - viewWidth).coerceAtLeast(0))
-                        dockOffsetY = (dockOffsetY + dy.roundToInt()).coerceIn(dpToPx(90), screenH - dpToPx(140))
+                        dockOffsetY = (dockOffsetY + dy.roundToInt()).coerceIn(minY, maxY)
+                        dockYFraction = (dockOffsetY.toFloat() / screenH.coerceAtLeast(1)).coerceIn(0.1f, 0.88f)
                         cur.y = dockOffsetY
                         runCatching { windowManager.updateViewLayout(dockView, cur) }
                     },
@@ -500,6 +556,7 @@ class BubbleOverlayService :
         }
 
         val (screenW, screenH) = screenSizePx()
+        val isLandscape = screenW > screenH
         activeOverlays.forEachIndexed { index, item ->
             val existing = floatingHosts[item.id]
             if (existing != null) {
@@ -507,12 +564,20 @@ class BubbleOverlayService :
             } else {
                 val itemState = mutableStateOf(item)
                 val defaultCardW = dpToPx(276)
-                val startX = if (index == 0) {
+                val startX = if (isLandscape) {
+                    if (index == 0) dpToPx(20) else (screenW - defaultCardW - dpToPx(20)).coerceAtLeast(dpToPx(20))
+                } else if (index == 0) {
                     ((screenW - defaultCardW) / 2).coerceAtLeast(dpToPx(10))
                 } else {
                     dpToPx(14)
                 }
-                val startY = if (index == 0) dpToPx(106) else dpToPx(310).coerceAtMost(screenH - dpToPx(240))
+                val startY = if (isLandscape) {
+                    dpToPx(24)
+                } else if (index == 0) {
+                    dpToPx(106)
+                } else {
+                    dpToPx(310).coerceAtMost((screenH - dpToPx(220)).coerceAtLeast(dpToPx(60)))
+                }
 
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -524,13 +589,19 @@ class BubbleOverlayService :
                     gravity = Gravity.TOP or Gravity.START
                     x = startX
                     y = startY
+                    applyImmersiveCutoutMode()
                 }
 
                 val view = createServiceComposeView {
                     val liveState by controller.uiState.collectAsStateWithLifecycle()
                     val currentItem = itemState.value
-                    val scaledWidth = (currentItem.widthDp * liveState.bubbleSizeScale.coerceIn(0.85f, 1.15f)).dp
-                    val bodyHeight = currentItem.heightDp.dp
+                    val (curW, curH) = screenSizePx()
+                    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                    val maxAllowedWidthDp = ((curW / density) - 16f).coerceAtLeast(240f)
+                    val maxAllowedBodyHeightDp = ((curH / density) - 86f).coerceAtLeast(112f)
+                    val scaledWidth = (currentItem.widthDp * liveState.bubbleSizeScale.coerceIn(0.85f, 1.15f))
+                        .coerceIn(190f, maxAllowedWidthDp).dp
+                    val bodyHeight = currentItem.heightDp.coerceIn(112f, maxAllowedBodyHeightDp).dp
 
                     FloatingWindowCardContent(
                         window = currentItem,
@@ -542,7 +613,16 @@ class BubbleOverlayService :
                         onToggleSize = { controller.toggleWindowSize(currentItem.id) },
                         onCloseTask = { controller.closeFloatingWindow(currentItem.id) },
                         onOpenNativeFreeform = {
-                            controller.launchNativeAppFreeform(this@BubbleOverlayService, currentItem.app)
+                            val pkg = currentItem.launchPackage
+                            if (!pkg.isNullOrBlank()) {
+                                controller.launchNativePackageFreeform(
+                                    this@BubbleOverlayService,
+                                    pkg,
+                                    currentItem.displayTitle,
+                                )
+                            } else {
+                                controller.launchNativeAppFreeform(this@BubbleOverlayService, currentItem.app)
+                            }
                         },
                         onRequestKeyboardFocus = { focusable ->
                             floatingHosts[currentItem.id]?.let { host ->
@@ -555,12 +635,13 @@ class BubbleOverlayService :
                         },
                         onDragDelta = { dx, dy ->
                             floatingHosts[currentItem.id]?.let { host ->
-                                val (curW, curH) = screenSizePx()
+                                val (dragW, dragH) = screenSizePx()
                                 val wPx = host.view.width.takeIf { it > 0 } ?: dpToPx(120)
-                                val maxX = (curW - wPx / 2).coerceAtLeast(dpToPx(16))
-                                val maxY = (curH - dpToPx(84)).coerceAtLeast(dpToPx(80))
+                                val maxX = (dragW - wPx / 2).coerceAtLeast(dpToPx(16))
+                                val minTop = if (dragW > dragH) dpToPx(12) else dpToPx(36)
+                                val maxY = (dragH - dpToPx(72)).coerceAtLeast(minTop + dpToPx(24))
                                 host.params.x = (host.params.x + dx.roundToInt()).coerceIn(-wPx / 4, maxX)
-                                host.params.y = (host.params.y + dy.roundToInt()).coerceIn(dpToPx(44), maxY)
+                                host.params.y = (host.params.y + dy.roundToInt()).coerceIn(minTop, maxY)
                                 runCatching { windowManager.updateViewLayout(host.view, host.params) }
                             }
                         },
@@ -606,7 +687,9 @@ private fun SystemEdgeDockContent(
     state: BubbleProUiState,
     isRightSide: Boolean,
     onSetSummoned: (Boolean) -> Unit,
+    onToggleOverlayMode: () -> Unit,
     onLaunchShortcut: (DockShortcutItem) -> Unit,
+    onTuckedVerticalDrag: (Float) -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -617,7 +700,7 @@ private fun SystemEdgeDockContent(
     if (!state.isDockSummoned) {
         Box(
             modifier = Modifier
-                .size(width = 20.dp, height = 70.dp)
+                .size(width = 24.dp, height = 78.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -627,15 +710,17 @@ private fun SystemEdgeDockContent(
                 }
                 .pointerInput(isRightSide) {
                     var triggered = false
-                    detectHorizontalDragGestures(
+                    detectDragGestures(
                         onDragStart = { triggered = false },
-                        onHorizontalDrag = { change, dragAmount ->
-                            val inward = if (isRightSide) dragAmount < -5f else dragAmount > 5f
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val inward = if (isRightSide) dragAmount.x < -6f else dragAmount.x > 6f
                             if (inward && !triggered) {
                                 triggered = true
-                                change.consume()
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSetSummoned(true)
+                            } else if (kotlin.math.abs(dragAmount.y) > kotlin.math.abs(dragAmount.x)) {
+                                onTuckedVerticalDrag(dragAmount.y)
                             }
                         },
                     )
@@ -645,15 +730,15 @@ private fun SystemEdgeDockContent(
             Box(
                 modifier = Modifier
                     .padding(horizontal = 2.dp)
-                    .size(width = 4.dp, height = 46.dp)
+                    .size(width = 4.5.dp, height = 48.dp)
                     .shadow(10.dp, CircleShape, ambientColor = accent.glow, spotColor = accent.primary)
                     .clip(CircleShape)
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                accent.primary.copy(alpha = 0.72f),
-                                AccentCyan.copy(alpha = 0.92f),
-                                accent.glow.copy(alpha = 0.72f),
+                                accent.primary.copy(alpha = 0.78f),
+                                AccentCyan.copy(alpha = 0.95f),
+                                accent.glow.copy(alpha = 0.78f),
                             )
                         )
                     )
@@ -696,6 +781,35 @@ private fun SystemEdgeDockContent(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onLaunchShortcut(shortcut)
                             },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (!state.preferNativeFloatingApps) AccentCyan.copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.09f)
+                            )
+                            .border(
+                                1.dp,
+                                if (!state.preferNativeFloatingApps) AccentCyan.copy(alpha = 0.75f)
+                                else Color.White.copy(alpha = 0.16f),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleOverlayMode()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.preferNativeFloatingApps) "App" else "Mini",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = if (!state.preferNativeFloatingApps) AccentCyan else TextSecondary,
                         )
                     }
                     Box(

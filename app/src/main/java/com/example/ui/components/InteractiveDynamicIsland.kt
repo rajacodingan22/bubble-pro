@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -131,7 +132,7 @@ fun InteractiveDynamicIsland(
     applyStatusBarPadding: Boolean = true,
     maxAvailableWidthDp: Dp? = null,
 ) {
-    if (!state.islandActive) return
+    if (!state.shouldShowSystemIsland) return
 
     val accent = LocalStudioAccent.current
     val haptic = LocalHapticFeedback.current
@@ -351,7 +352,11 @@ fun InteractiveDynamicIsland(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = if (state.isShowingExternalMedia) "ANDROID MEDIA" else "BUBBI LIVE",
+                                        text = if (state.isShowingExternalMedia) {
+                                            state.externalMediaAppLabel.ifBlank { "ANDROID MEDIA" }.uppercase()
+                                        } else {
+                                            "BUBBI LIVE"
+                                        },
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             letterSpacing = 0.8.sp,
@@ -536,14 +541,26 @@ fun InteractiveDynamicIsland(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_album_good_days),
-                                    contentDescription = state.activeDisplayTrackTitle,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
-                                    contentScale = ContentScale.Crop,
-                                )
+                                val extBitmap = state.externalMediaArtwork
+                                if (state.isShowingExternalMedia && extBitmap != null) {
+                                    Image(
+                                        bitmap = extBitmap.asImageBitmap(),
+                                        contentDescription = state.activeDisplayTrackTitle,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.img_album_good_days),
+                                        contentDescription = state.activeDisplayTrackTitle,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

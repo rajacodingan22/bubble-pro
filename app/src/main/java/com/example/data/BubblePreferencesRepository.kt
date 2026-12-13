@@ -20,7 +20,10 @@ data class StoredBubbleSettings(
     val bubbleDockEnabled: Boolean = true,
     val autoStartOnBoot: Boolean = true,
     val exclusiveIslandMode: Boolean = true,
+    val autoHideIslandWhenIdle: Boolean = true,
     val preferNativeFloatingApps: Boolean = true,
+    val freeformWidthFraction: Float = 0.78f,
+    val freeformHeightFraction: Float = 0.56f,
     val selectedThemeIndex: Int = 0,
     val selectedWorkspaceId: String = "daily",
     val selectedLayoutName: String = "SPLIT_50_50",
@@ -39,7 +42,10 @@ class BubblePreferencesRepository(private val context: Context) {
         val BUBBLE_DOCK = booleanPreferencesKey("bubble_dock")
         val AUTO_START_BOOT = booleanPreferencesKey("auto_start_boot")
         val EXCLUSIVE_ISLAND_MODE = booleanPreferencesKey("exclusive_island_mode")
+        val AUTO_HIDE_ISLAND_IDLE = booleanPreferencesKey("auto_hide_island_idle")
         val PREFER_NATIVE_FLOATING = booleanPreferencesKey("prefer_native_floating_apps")
+        val FREEFORM_WIDTH_FRAC = floatPreferencesKey("freeform_width_frac")
+        val FREEFORM_HEIGHT_FRAC = floatPreferencesKey("freeform_height_frac")
         val THEME_INDEX = intPreferencesKey("theme_index")
         val WORKSPACE_ID = stringPreferencesKey("workspace_id")
         val LAYOUT_NAME = stringPreferencesKey("layout_name")
@@ -57,7 +63,10 @@ class BubblePreferencesRepository(private val context: Context) {
             bubbleDockEnabled = prefs[Keys.BUBBLE_DOCK] ?: true,
             autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
             exclusiveIslandMode = prefs[Keys.EXCLUSIVE_ISLAND_MODE] ?: true,
+            autoHideIslandWhenIdle = prefs[Keys.AUTO_HIDE_ISLAND_IDLE] ?: true,
             preferNativeFloatingApps = prefs[Keys.PREFER_NATIVE_FLOATING] ?: true,
+            freeformWidthFraction = prefs[Keys.FREEFORM_WIDTH_FRAC] ?: 0.78f,
+            freeformHeightFraction = prefs[Keys.FREEFORM_HEIGHT_FRAC] ?: 0.56f,
             selectedThemeIndex = prefs[Keys.THEME_INDEX] ?: 0,
             selectedWorkspaceId = prefs[Keys.WORKSPACE_ID] ?: "daily",
             selectedLayoutName = prefs[Keys.LAYOUT_NAME] ?: "SPLIT_50_50",
@@ -89,8 +98,19 @@ class BubblePreferencesRepository(private val context: Context) {
         context.bubbleDataStore.edit { it[Keys.EXCLUSIVE_ISLAND_MODE] = enabled }
     }
 
+    suspend fun setAutoHideIslandWhenIdle(enabled: Boolean) {
+        context.bubbleDataStore.edit { it[Keys.AUTO_HIDE_ISLAND_IDLE] = enabled }
+    }
+
     suspend fun setPreferNativeFloatingApps(enabled: Boolean) {
         context.bubbleDataStore.edit { it[Keys.PREFER_NATIVE_FLOATING] = enabled }
+    }
+
+    suspend fun setFreeformBounds(widthFrac: Float, heightFrac: Float) {
+        context.bubbleDataStore.edit {
+            it[Keys.FREEFORM_WIDTH_FRAC] = widthFrac
+            it[Keys.FREEFORM_HEIGHT_FRAC] = heightFrac
+        }
     }
 
     suspend fun setThemeIndex(index: Int) {

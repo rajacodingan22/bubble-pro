@@ -491,14 +491,14 @@ fun BubbleScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
                             text = "Open Installed Phone Apps",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                             color = TextPrimary,
                         )
                         Text(
-                            text = "Launch real YouTube, Spotify, Discord, etc. in Freeform instead of Web",
+                            text = "Opens real apps (uses OEM Freeform). Turn off to use Mini Overlay Cards",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -536,13 +536,44 @@ fun BubbleScreen(
                                 color = Color.White,
                             )
                             Text(
-                                text = "Turn on 'Freeform windows' in Developer Options so real phone apps pop out instead of full screen",
+                                text = "Turn on 'Freeform windows' in Developer Options & reboot phone for pop-out support",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.8f),
                             )
                         }
                         Text(
                             text = "Setup",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = AccentMint,
+                        )
+                    }
+                }
+            } else if (state.preferNativeFloatingApps) {
+                BubbleGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    onClick = onTogglePreferNativeFloatingApps,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Still opening fullscreen?",
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
+                                color = AccentCyan,
+                            )
+                            Text(
+                                text = "Reboot phone after enabling Freeform, use XOS Smart Panel, or tap to switch to Mini Overlay Cards",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "Use Mini",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = AccentMint,
                         )

@@ -133,16 +133,26 @@ fun FloatingWindowCardContent(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            AppShortcutTile(app = window.app, size = 34.dp, cornerRadius = 10.dp)
+            if (!window.customPackageName.isNullOrBlank()) {
+                PackageAppIconBadge(
+                    packageName = window.customPackageName,
+                    label = window.displayTitle,
+                    size = 34.dp,
+                    cornerRadius = 10.dp,
+                )
+            } else {
+                AppShortcutTile(app = window.app, size = 34.dp, cornerRadius = 10.dp)
+            }
         }
         return
     }
 
     var isDragging by remember(window.id) { mutableStateOf(false) }
+    var isResizing by remember(window.id) { mutableStateOf(false) }
     var translucentGlass by remember(window.id) { mutableStateOf(false) }
     var ytPlaying by remember(window.id) { mutableStateOf(true) }
     var useLiveWeb by remember(window.id) {
-        mutableStateOf(window.app == AppKind.CHROME)
+        mutableStateOf(window.app == AppKind.CHROME && window.customPackageName.isNullOrBlank())
     }
     var keyboardFocused by remember(window.id) { mutableStateOf(false) }
 
@@ -153,16 +163,16 @@ fun FloatingWindowCardContent(
         modifier = modifier
             .width(cardWidth)
             .shadow(
-                elevation = if (isDragging) 30.dp else 22.dp,
+                elevation = if (isDragging || isResizing) 30.dp else 22.dp,
                 shape = RoundedCornerShape(22.dp),
-                ambientColor = if (isDragging) AccentCyan else accent.glow,
+                ambientColor = if (isDragging || isResizing) AccentCyan else accent.glow,
                 spotColor = accent.primary,
             )
             .clip(RoundedCornerShape(22.dp))
             .background(Brush.verticalGradient(listOf(glassTop, glassBottom)))
             .border(
-                width = if (isDragging) 1.6.dp else 1.2.dp,
-                color = if (isDragging) AccentCyan.copy(alpha = 0.85f) else accent.primary.copy(alpha = 0.58f),
+                width = if (isDragging || isResizing) 1.6.dp else 1.2.dp,
+                color = if (isDragging || isResizing) AccentCyan.copy(alpha = 0.85f) else accent.primary.copy(alpha = 0.58f),
                 shape = RoundedCornerShape(22.dp),
             ),
     ) {
@@ -200,9 +210,18 @@ fun FloatingWindowCardContent(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    AppShortcutTile(app = window.app, size = 24.dp, cornerRadius = 7.dp)
+                    if (!window.customPackageName.isNullOrBlank()) {
+                        PackageAppIconBadge(
+                            packageName = window.customPackageName,
+                            label = window.displayTitle,
+                            size = 24.dp,
+                            cornerRadius = 7.dp,
+                        )
+                    } else {
+                        AppShortcutTile(app = window.app, size = 24.dp, cornerRadius = 7.dp)
+                    }
                     Text(
-                        text = window.app.title,
+                        text = window.displayTitle,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
                         color = TextPrimary,
                         maxLines = 1,
@@ -275,7 +294,7 @@ fun FloatingWindowCardContent(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    if (onOpenNativeFreeform != null && window.app.packageName.isNotBlank()) {
+                    if (onOpenNativeFreeform != null && !window.launchPackage.isNullOrBlank()) {
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -466,14 +485,88 @@ fun FloatingWindowCardContent(
                         }
 
                         AppKind.CHROME -> {
-                            FloatingLiveWebPanel(
-                                windowId = window.id,
-                                initialUrl = "https://www.google.com",
-                                onFocusUrlInput = { focused ->
-                                    keyboardFocused = focused
-                                    onRequestKeyboardFocus?.invoke(focused)
-                                },
-                            )
+                            if (!window.customPackageName.isNullOrBlank()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        PackageAppIconBadge(
+                                            packageName = window.customPackageName,
+                                            label = window.displayTitle,
+                                            size = 44.dp,
+                                            cornerRadius = 12.dp,
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = window.displayTitle,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "Game-Safe Mini Overlay",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AccentCyan,
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                                .clickable { useLiveWeb = true }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "Mini Web",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = TextPrimary,
+                                            )
+                                        }
+                                        if (onOpenNativeFreeform != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(accent.primary.copy(alpha = 0.85f))
+                                                    .clickable { onOpenNativeFreeform() }
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "Open App",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = Color.White,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                FloatingLiveWebPanel(
+                                    windowId = window.id,
+                                    initialUrl = "https://www.google.com",
+                                    onFocusUrlInput = { focused ->
+                                        keyboardFocused = focused
+                                        onRequestKeyboardFocus?.invoke(focused)
+                                    },
+                                )
+                            }
                         }
 
                         AppKind.CALCULATOR -> {
@@ -776,13 +869,48 @@ fun FloatingWindowCardContent(
         }
 
         if (onResizeDelta != null) {
+            // Right-edge dedicated horizontal width resize handle
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(26.dp)
+                    .align(Alignment.CenterEnd)
+                    .size(width = 18.dp, height = 62.dp)
                     .pointerInput(window.id) {
                         detectDragGestures(
                             onDragStart = {
+                                isResizing = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val dxDp = dragAmount.x / density.density
+                                onResizeDelta(dxDp, 0f)
+                            },
+                            onDragEnd = { isResizing = false },
+                            onDragCancel = { isResizing = false },
+                        )
+                    },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 3.dp)
+                        .size(width = 3.5.dp, height = 30.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isResizing) AccentCyan else AccentCyan.copy(alpha = 0.60f)
+                        )
+                )
+            }
+
+            // Bottom-right diagonal corner resize grip (width + height)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(34.dp)
+                    .pointerInput(window.id) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isResizing = true
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             },
                             onDrag = { change, dragAmount ->
@@ -791,27 +919,50 @@ fun FloatingWindowCardContent(
                                 val dyDp = dragAmount.y / density.density
                                 onResizeDelta(dxDp, dyDp)
                             },
+                            onDragEnd = { isResizing = false },
+                            onDragCancel = { isResizing = false },
                         )
                     }
-                    .padding(5.dp),
+                    .padding(6.dp),
                 contentAlignment = Alignment.BottomEnd,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeW = 2.dp.toPx()
+                    val strokeW = 2.4.dp.toPx()
                     val pad = 1.dp.toPx()
                     val path = Path().apply {
-                        moveTo(size.width * 0.25f, size.height - pad)
+                        moveTo(size.width * 0.2f, size.height - pad)
                         quadraticTo(
                             size.width - pad,
                             size.height - pad,
                             size.width - pad,
-                            size.height * 0.25f,
+                            size.height * 0.2f,
                         )
                     }
                     drawPath(
                         path = path,
-                        color = AccentCyan.copy(alpha = 0.85f),
+                        color = if (isResizing) Color.White else AccentCyan.copy(alpha = 0.9f),
                         style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            if (isResizing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xE60B1022))
+                        .border(1.dp, AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = "${cardWidth.value.toInt()} × ${cardBodyHeight.value.toInt()} dp",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = AccentCyan,
                     )
                 }
             }

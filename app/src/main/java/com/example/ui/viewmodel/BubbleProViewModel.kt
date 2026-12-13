@@ -49,6 +49,7 @@ class BubbleProViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleAutoStartOnBoot() = controller.toggleAutoStartOnBoot()
     fun toggleExclusiveIslandMode() = controller.toggleExclusiveIslandMode()
     fun togglePreferNativeFloatingApps() = controller.togglePreferNativeFloatingApps()
+    fun toggleAutoHideIslandWhenIdle() = controller.toggleAutoHideIslandWhenIdle()
     fun summonBubbleDock(summoned: Boolean) = controller.summonBubbleDock(summoned)
     fun toggleDockSummoned() = controller.toggleDockSummoned()
     fun toggleSearchVisibility() = controller.toggleSearchVisibility()
@@ -63,6 +64,8 @@ class BubbleProViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleWindowSize(id: String) = controller.toggleWindowSize(id)
     fun resizeFloatingWindow(id: String, deltaWidthDp: Float, deltaHeightDp: Float) =
         controller.resizeFloatingWindow(id, deltaWidthDp, deltaHeightDp)
+    fun updateFreeformBounds(widthFrac: Float, heightFrac: Float) =
+        controller.updateFreeformBounds(widthFrac, heightFrac)
     fun dismissWindowPreview(id: String? = null) = controller.dismissWindowPreview(id)
 
     fun toggleFavoriteApp(app: AppKind) = controller.toggleFavoriteApp(app)

@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -102,6 +105,8 @@ fun IslandScreen(
     onOpenModal: (ActiveModal, String) -> Unit,
     modifier: Modifier = Modifier,
     onTogglePreferExternalMedia: (() -> Unit)? = null,
+    onToggleAutoHideIsland: () -> Unit = {},
+    onOpenNotificationAccess: () -> Unit = {},
 ) {
     val accent = LocalStudioAccent.current
     val haptic = LocalHapticFeedback.current
@@ -142,6 +147,40 @@ fun IslandScreen(
             )
         }
 
+        if (!state.notificationAccessEnabled) {
+            BubbleGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 18.dp,
+                highlighted = true,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+                onClick = onOpenNotificationAccess,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = "Connect Spotify & Media Sync",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Grant Notification Access so Dynamic Island detects Spotify, YT Music & other players",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.82f),
+                        )
+                    }
+                    Text(
+                        text = "Connect",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = AccentCyan,
+                    )
+                }
+            }
+        }
+
         // Now Playing Hero Card with Seekable Progress + Interactive Live Lyrics
         BubbleGlassCard(
             modifier = Modifier
@@ -156,15 +195,28 @@ fun IslandScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_album_good_days),
-                        contentDescription = state.activeDisplayTrackTitle,
-                        modifier = Modifier
-                            .size(62.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
+                    val extBitmap = state.externalMediaArtwork
+                    if (state.isShowingExternalMedia && extBitmap != null) {
+                        Image(
+                            bitmap = extBitmap.asImageBitmap(),
+                            contentDescription = state.activeDisplayTrackTitle,
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_album_good_days),
+                            contentDescription = state.activeDisplayTrackTitle,
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -172,7 +224,11 @@ fun IslandScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "${if (state.isShowingExternalMedia) "Android Media" else "Now Playing"} • ${state.activeDisplayTrackArtist}",
+                                text = if (state.isShowingExternalMedia) {
+                                    state.activeDisplayTrackArtist
+                                } else {
+                                    "Demo • ${state.activeDisplayTrackArtist}"
+                                },
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
                                 color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1,
@@ -479,6 +535,42 @@ fun IslandScreen(
             accentColor = accent.primary,
             testTag = "island_stopwatch_toggle",
         )
+
+        // Auto-Hide Island When Idle toggle card
+        BubbleGlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 20.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Auto-Hide Island When Idle",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Show pill only when Spotify, media, timer, or alerts are active",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = state.autoHideIslandWhenIdle,
+                    onCheckedChange = { onToggleAutoHideIsland() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = accent.primary,
+                        uncheckedThumbColor = TextSecondary,
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
+                    ),
+                )
+            }
+        }
 
         // Camera Cutout & Island Position Card
         IslandInfoCard(

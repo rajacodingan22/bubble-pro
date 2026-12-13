@@ -3,10 +3,13 @@ package com.example.service
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.runtime.BubbleRuntimeController
@@ -16,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -29,6 +33,7 @@ class BubbleNotificationListenerService : NotificationListenerService() {
     private lateinit var listenerComponent: ComponentName
     private var listenerScope: CoroutineScope? = null
     private var exclusiveHintsJob: Job? = null
+    private var pauseTimeoutJob: Job? = null
     private var lastAppliedHints: Int = -1
 
     private val controllerCallback = object : MediaController.Callback() {
@@ -65,6 +70,7 @@ class BubbleNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         restoreSystemNotificationHints()
+        pauseTimeoutJob?.cancel()
         exclusiveHintsJob?.cancel()
         listenerScope?.cancel()
         listenerScope = null
@@ -75,6 +81,7 @@ class BubbleNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         restoreSystemNotificationHints()
+        pauseTimeoutJob?.cancel()
         exclusiveHintsJob?.cancel()
         listenerScope?.cancel()
         listenerScope = null
@@ -82,12 +89,17 @@ class BubbleNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 
+    private fun ensureScope(): CoroutineScope {
+        val current = listenerScope
+        if (current != null) return current
+        return CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
+            listenerScope = it
+        }
+    }
+
     private fun startExclusiveHintsObserver() {
         exclusiveHintsJob?.cancel()
-        if (listenerScope == null) {
-            listenerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        }
-        exclusiveHintsJob = listenerScope?.launch {
+        exclusiveHintsJob = ensureScope().launch {
             runtimeController.uiState
                 .map { it.islandActive && it.exclusiveIslandMode }
                 .distinctUntilChanged()
@@ -113,18 +125,25 @@ class BubbleNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null || sbn.packageName == packageName || sbn.isOngoing) return
+        if (sbn == null || sbn.packageName == packageName) return
+
+        // Always refresh active media sessions when any app (including ongoing Spotify/YT Music) posts
+        refreshActiveMediaSessions(fallbackNotification = sbn)
+
+        // Do not flood the Island toast with ongoing persistent media/progress notifications
+        if (sbn.isOngoing) return
+
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (title.isBlank() && text.isBlank()) return
 
-        val appLabel = runCatching {
-            val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
-            packageManager.getApplicationLabel(ai).toString()
-        }.getOrElse { sbn.packageName.substringAfterLast('.') }
-
+        val appLabel = resolveAppLabel(sbn.packageName)
         runtimeController.onSystemNotificationPosted(appLabel = appLabel, title = title, text = text)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn == null || sbn.packageName == packageName) return
         refreshActiveMediaSessions()
     }
 
@@ -144,31 +163,80 @@ class BubbleNotificationListenerService : NotificationListenerService() {
         }
         activeMediaController = null
         runtimeController.registerExternalMediaTransport(null)
+        clearExternalMedia()
+    }
+
+    private fun clearExternalMedia() {
         runtimeController.updateExternalMediaSession(
             active = false,
             title = "",
             artist = "",
             packageName = "",
+            appLabel = "",
+            artwork = null,
             isPlaying = false,
             progressSec = 0,
             durationSec = 180,
         )
     }
 
-    private fun refreshActiveMediaSessions() {
-        runCatching {
-            val controllers = mediaSessionManager?.getActiveSessions(listenerComponent)
-            bindBestMediaController(controllers)
+    private fun refreshActiveMediaSessions(fallbackNotification: StatusBarNotification? = null) {
+        val controllers = runCatching {
+            mediaSessionManager?.getActiveSessions(listenerComponent)
+        }.getOrNull().orEmpty().toMutableList()
+
+        // Also inspect media token attached directly to an ongoing player notification (e.g. Spotify)
+        val notifToken = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            fallbackNotification?.notification?.extras?.getParcelable(
+                Notification.EXTRA_MEDIA_SESSION,
+                MediaSession.Token::class.java,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            fallbackNotification?.notification?.extras?.getParcelable(Notification.EXTRA_MEDIA_SESSION)
         }
+        if (notifToken != null && controllers.none { it.sessionToken == notifToken }) {
+            runCatching {
+                controllers.add(0, MediaController(this, notifToken))
+            }
+        }
+
+        bindBestMediaController(controllers)
+    }
+
+    private fun scoreMediaController(controller: MediaController): Int {
+        val pkg = controller.packageName
+        if (pkg == packageName) return -1
+        val pbState = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+        if (pbState == PlaybackState.STATE_STOPPED || pbState == PlaybackState.STATE_NONE || pbState == PlaybackState.STATE_ERROR) {
+            return -1
+        }
+        val isPlayingNow = pbState == PlaybackState.STATE_PLAYING || pbState == PlaybackState.STATE_BUFFERING
+        val meta = controller.metadata
+        val hasTitle = !(meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)).isNullOrBlank()
+        if (!hasTitle && !isPlayingNow) return -1
+
+        var score = if (isPlayingNow) 100 else 20
+        score += when (pkg) {
+            "com.spotify.music", "com.spotify.lite" -> 60
+            "com.google.android.apps.youtube.music" -> 55
+            "com.apple.android.music" -> 52
+            "com.aspiro.tidal", "deezer.android.app", "com.soundcloud.android" -> 48
+            "com.google.android.youtube", "app.revanced.android.youtube" -> 40
+            else -> 10
+        }
+        if (hasTitle) score += 15
+        return score
     }
 
     private fun bindBestMediaController(controllers: List<MediaController>?) {
-        val candidates = controllers.orEmpty().filter { it.packageName != packageName }
-        val chosen = candidates.firstOrNull {
-            it.playbackState?.state == PlaybackState.STATE_PLAYING
-        } ?: candidates.firstOrNull {
-            it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.isNotBlank() == true
-        }
+        val chosen = controllers.orEmpty()
+            .filter { it.packageName != packageName }
+            .map { it to scoreMediaController(it) }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first
 
         if (chosen?.sessionToken != activeMediaController?.sessionToken) {
             runCatching { activeMediaController?.unregisterCallback(controllerCallback) }
@@ -203,38 +271,72 @@ class BubbleNotificationListenerService : NotificationListenerService() {
             })
             pushMediaSnapshot(chosen)
         } else {
+            pauseTimeoutJob?.cancel()
             runtimeController.registerExternalMediaTransport(null)
-            runtimeController.updateExternalMediaSession(
-                active = false,
-                title = "",
-                artist = "",
-                packageName = "",
-                isPlaying = false,
-                progressSec = 0,
-                durationSec = 180,
-            )
+            clearExternalMedia()
         }
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        return runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrElse { pkg.substringAfterLast('.') }
     }
 
     private fun pushMediaSnapshot(controller: MediaController?) {
         if (controller == null) return
-        val meta = controller.metadata
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
-        val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim()
-        val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 180_000L
         val playback = controller.playbackState
-        val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
+        val pbState = playback?.state ?: PlaybackState.STATE_NONE
+        if (pbState == PlaybackState.STATE_STOPPED || pbState == PlaybackState.STATE_NONE || pbState == PlaybackState.STATE_ERROR) {
+            pauseTimeoutJob?.cancel()
+            clearExternalMedia()
+            return
+        }
+
+        val meta = controller.metadata
+        val title = (meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: "").trim()
+        val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: "").trim()
+        val artwork: Bitmap? = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 180_000L
+        val isPlaying = pbState == PlaybackState.STATE_PLAYING || pbState == PlaybackState.STATE_BUFFERING
         val posMs = (playback?.position ?: 0L).coerceAtLeast(0L)
+        val appLabel = resolveAppLabel(controller.packageName)
+
+        if (title.isBlank() && !isPlaying) {
+            clearExternalMedia()
+            return
+        }
 
         runtimeController.updateExternalMediaSession(
-            active = title.isNotBlank(),
-            title = title,
+            active = true,
+            title = title.ifBlank { appLabel },
             artist = artist,
             packageName = controller.packageName,
+            appLabel = appLabel,
+            artwork = artwork,
             isPlaying = isPlaying,
             progressSec = (posMs / 1000L).toInt(),
             durationSec = (durationMs / 1000L).toInt().coerceAtLeast(1),
         )
+
+        pauseTimeoutJob?.cancel()
+        if (!isPlaying && pbState == PlaybackState.STATE_PAUSED) {
+            pauseTimeoutJob = ensureScope().launch {
+                delay(5000L)
+                // If user kept it paused and didn't expand the island, auto-hide cleanly
+                if (!runtimeController.uiState.value.isIslandExpanded &&
+                    !runtimeController.uiState.value.externalMediaPlaying
+                ) {
+                    clearExternalMedia()
+                }
+            }
+        }
     }
 }

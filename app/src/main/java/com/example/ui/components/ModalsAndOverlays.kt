@@ -505,6 +505,7 @@ fun BubbleProModalHost(
                     ModalTitle("Quick Controls", "Instant multitasking actions")
                     QuickToggleRow("Floating Bubble Engine", state.bubbleActive, viewModel::toggleBubbleActive)
                     QuickToggleRow("Dynamic Island Hub", state.islandActive, viewModel::toggleIslandActive)
+                    QuickToggleRow("Auto-Hide Island (Spotify/Media)", state.autoHideIslandWhenIdle, viewModel::toggleAutoHideIslandWhenIdle)
                     QuickToggleRow("Bubble Dock Overlay", state.bubbleDockEnabled, viewModel::toggleBubbleDock)
                     QuickToggleRow("Open Installed Phone Apps (Freeform)", state.preferNativeFloatingApps, viewModel::togglePreferNativeFloatingApps)
                     Button(
@@ -525,7 +526,7 @@ fun BubbleProModalHost(
                     ModalTitle("Device Compatibility", "Android Multitasking Readiness")
                     listOf(
                         "Floating Window Overlay API" to if (state.overlayPermissionGranted) "Granted" else "Needs Permission",
-                        "Android Freeform Multi-Window" to if (state.freeformWindowSupported) "Enabled" else "Needs Dev Toggle",
+                        "Android Freeform Multi-Window" to if (state.freeformWindowSupported) "Dev On (OEM Dependent)" else "Needs Dev Toggle",
                         "Dynamic Island Safe Insets" to "Calibrated",
                         "Spring Physics Engine (120Hz)" to "Enabled",
                     ).forEach { (feature, status) ->
@@ -552,6 +553,33 @@ fun BubbleProModalHost(
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("Enable Freeform in Developer Options")
+                        }
+                    } else {
+                        BubbleGlassCard(cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Freeform Launch Width: ${(state.freeformWidthFraction * 100).roundToInt()}% • Height: ${(state.freeformHeightFraction * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
+                                    color = Color.White,
+                                )
+                                Slider(
+                                    value = state.freeformWidthFraction,
+                                    onValueChange = { viewModel.updateFreeformBounds(it, state.freeformHeightFraction) },
+                                    valueRange = 0.45f..0.96f,
+                                    colors = SliderDefaults.colors(thumbColor = AccentCyan, activeTrackColor = AccentCyan),
+                                )
+                                Slider(
+                                    value = state.freeformHeightFraction,
+                                    onValueChange = { viewModel.updateFreeformBounds(state.freeformWidthFraction, it) },
+                                    valueRange = 0.35f..0.88f,
+                                    colors = SliderDefaults.colors(thumbColor = accent.primary, activeTrackColor = accent.primary),
+                                )
+                                Text(
+                                    text = "Note: On Infinix XOS / some Android skins, external apps ignore 3rd-party Freeform bounds or resizing after launch unless opened from the phone Smart Panel. Switch off 'Open Installed Phone Apps' for Mini Overlay Cards with drag-to-resize edges.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -1123,12 +1151,54 @@ fun BubbleProModalHost(
                 }
 
                 ActiveModal.STUDIO_BUBBLE_CUSTOM -> {
-                    ModalTitle("Bubble Customization", "Floating window scale: ${(state.bubbleSizeScale * 100).roundToInt()}%")
+                    ModalTitle("Bubble & Window Size", "Mini card scale: ${(state.bubbleSizeScale * 100).roundToInt()}%")
                     Slider(
                         value = state.bubbleSizeScale,
                         onValueChange = viewModel::updateBubbleScale,
                         valueRange = 0.85f..1.15f,
                         colors = SliderDefaults.colors(thumbColor = accent.primary, activeTrackColor = accent.primary),
+                    )
+                    Text(
+                        text = "Freeform Launch Width: ${(state.freeformWidthFraction * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                    )
+                    Slider(
+                        value = state.freeformWidthFraction,
+                        onValueChange = { viewModel.updateFreeformBounds(it, state.freeformHeightFraction) },
+                        valueRange = 0.45f..0.96f,
+                        colors = SliderDefaults.colors(thumbColor = AccentCyan, activeTrackColor = AccentCyan),
+                    )
+                    Text(
+                        text = "Freeform Launch Height: ${(state.freeformHeightFraction * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                    )
+                    Slider(
+                        value = state.freeformHeightFraction,
+                        onValueChange = { viewModel.updateFreeformBounds(state.freeformWidthFraction, it) },
+                        valueRange = 0.35f..0.88f,
+                        colors = SliderDefaults.colors(thumbColor = AccentMint, activeTrackColor = AccentMint),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            Triple("Narrow", 0.58f, 0.52f),
+                            Triple("Standard", 0.78f, 0.56f),
+                            Triple("Wide", 0.92f, 0.68f),
+                        ).forEach { (label, wf, hf) ->
+                            OutlinedButton(
+                                onClick = { viewModel.updateFreeformBounds(wf, hf) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(label, color = TextPrimary, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Tip: Drag the right edge or bottom-right corner of any Mini Overlay window to resize width & height live.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
                     )
                 }
 
@@ -1209,6 +1279,12 @@ fun BubbleProModalHost(
                             }
                         }
                     }
+
+                    QuickToggleRow(
+                        label = "Auto-Hide Island When Idle",
+                        checked = state.autoHideIslandWhenIdle,
+                        onToggle = viewModel::toggleAutoHideIslandWhenIdle,
+                    )
 
                     QuickToggleRow(
                         label = "Suppress Competing System Popups",
@@ -1337,6 +1413,11 @@ fun BubbleProModalHost(
                                 }
                             }
                             QuickToggleRow(
+                                label = "Auto-Hide Island When Idle",
+                                checked = state.autoHideIslandWhenIdle,
+                                onToggle = viewModel::toggleAutoHideIslandWhenIdle,
+                            )
+                            QuickToggleRow(
                                 label = "Suppress Competing System Popups",
                                 checked = state.exclusiveIslandMode,
                                 onToggle = viewModel::toggleExclusiveIslandMode,
@@ -1382,16 +1463,20 @@ fun BubbleProModalHost(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text("Android Freeform Multi-Window", style = MaterialTheme.typography.titleMedium, color = Color.White)
                                         Text(
-                                            text = if (state.freeformWindowSupported) "Active • Installed apps pop out as native floating windows" else "Tap to enable 'Freeform windows' in Developer Options",
+                                            text = if (state.freeformWindowSupported) {
+                                                "Dev Toggle On • Reboot phone or use OEM Smart Panel if apps still launch fullscreen"
+                                            } else {
+                                                "Tap to enable 'Freeform windows' in Developer Options"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (state.freeformWindowSupported) AccentMint else TextSecondary,
                                         )
                                     }
                                     Text(
-                                        text = if (state.freeformWindowSupported) "Ready" else "Setup",
+                                        text = if (state.freeformWindowSupported) "Open" else "Setup",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = AccentCyan,
                                     )
