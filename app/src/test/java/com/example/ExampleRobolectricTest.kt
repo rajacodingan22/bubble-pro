@@ -9,8 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-// SDK 36 Robolectric sandboxes require Java 21; the build JDK here is 17,
-// and this test only reads a string resource, so SDK 34 is sufficient.
+// SDK 36 Robolectric sandboxes require Java 21; the build JDK here is 17.
 @Config(sdk = [34])
 class ExampleRobolectricTest {
 

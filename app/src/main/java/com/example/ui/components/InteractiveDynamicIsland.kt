@@ -127,6 +127,8 @@ fun InteractiveDynamicIsland(
     onSeekToLyric: (Int) -> Unit,
     onExecuteGesture: (String) -> Unit,
     modifier: Modifier = Modifier,
+    applyStatusBarPadding: Boolean = true,
+    maxAvailableWidthDp: Dp? = null,
 ) {
     if (!state.islandActive) return
 
@@ -155,15 +157,22 @@ fun InteractiveDynamicIsland(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
 
-    BoxWithConstraints(
-        modifier = modifier
+    val hostModifier = if (maxAvailableWidthDp != null) {
+        modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+    } else {
+        modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(top = 6.dp, start = 10.dp, end = 10.dp),
+            .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+            .padding(top = 6.dp, start = 10.dp, end = 10.dp)
+    }
+
+    BoxWithConstraints(
+        modifier = hostModifier,
         contentAlignment = Alignment.TopCenter,
     ) {
-        val maxCompactPillWidth = maxWidth.coerceIn(220.dp, 404.dp)
-        val expandedPillWidth = maxWidth.coerceIn(280.dp, 376.dp)
+        val effectiveWidth = maxAvailableWidthDp ?: maxWidth
+        val maxCompactPillWidth = effectiveWidth.coerceIn(220.dp, 404.dp)
+        val expandedPillWidth = effectiveWidth.coerceIn(280.dp, 376.dp)
 
         val measuredLyricWidthDp = remember(state.currentLyricLine, showCompactLyrics) {
             if (!showCompactLyrics) 0.dp

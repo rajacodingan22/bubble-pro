@@ -9,5 +9,7 @@
     <string name="home_greeting">Hi, BUBBI!</string>
     <string name="home_subtitle">Ready to be productive?</string>
     <string name="quick_controls">Quick Controls</string>
+    <string name="notification_listener_label">Bubble Pro Island Bridge</string>
+    <string name="overlay_channel_name">Bubble Pro System Overlays</string>
     <string name="accessibility_service_description">Bubble Pro records which app is in the foreground and notification events to drive the Dynamic Island. It never reads screen content.</string>
 </resources>

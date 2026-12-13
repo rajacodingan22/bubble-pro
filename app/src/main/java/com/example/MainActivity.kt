@@ -5,22 +5,18 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,10 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,12 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.delay
 import com.example.model.NavTab
 import com.example.ui.components.BubbleBottomBar
 import com.example.ui.components.BubbleProModalHost
@@ -85,21 +78,15 @@ fun BubbleProApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Privacy Shield is real: FLAG_SECURE makes Android block screenshots
-    // and screen recording of this window at the system level.
-    LaunchedEffect(state.privacyShieldEnabled) {
-        val activity = context as? Activity ?: return@LaunchedEffect
-        if (state.privacyShieldEnabled) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.refreshSystemPermissions()
     }
 
-    // Refresh real system permission/service states whenever we return here
-    // (e.g. after granting overlay/accessibility/notification access).
-    val lifecycleOwner = LocalLifecycleOwner.current
+    // Re-sync real Android overlay & notification permissions whenever user returns from Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -110,34 +97,16 @@ fun BubbleProApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Runtime permissions: notifications (foreground-service notification)
-    // and media audio (reading the device's real music library).
-    val notificationPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val mediaPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            mediaPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
-        }
-        viewModel.refreshSystemPermissions()
-    }
-
-    // Status banner (real outcomes: backup path, launch failures, permission
-    // guidance, timer done) auto-dismisses after a few seconds.
-    LaunchedEffect(state.statusBannerMessage) {
-        if (state.statusBannerMessage != null) {
-            delay(6000L)
-            viewModel.clearBanner()
+    // Prompt politely for POST_NOTIFICATIONS on Android 13+ once overlay is granted
+    LaunchedEffect(state.overlayPermissionGranted) {
+        if (state.overlayPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -145,6 +114,25 @@ fun BubbleProApp(
         customStudioThemeFromHue(state.customThemeHue)
     } else {
         StudioThemeOptions.getOrElse(state.selectedThemeIndex) { StudioThemeOptions.first() }
+    }
+
+    val popFloatingWindowsAction: () -> Unit = {
+        val target = state.activeWindows.firstOrNull()?.app ?: com.example.model.AppKind.CHROME
+        if (state.overlayWindows.isEmpty()) {
+            viewModel.launchFloatingApp(target)
+        } else {
+            state.overlayWindows.forEach { win ->
+                if (win.isMinimized) viewModel.toggleMinimizeWindow(win.id)
+            }
+        }
+    }
+
+    val floatToHomeAction: () -> Unit = {
+        if (!state.overlayPermissionGranted) {
+            viewModel.openOverlayPermissionSettings(context)
+        } else {
+            (context as? Activity)?.moveTaskToBack(true)
+        }
     }
 
     // Support system back gesture cleanly across tabs, overlays, Bubble Dock, and Dynamic Island
@@ -219,6 +207,11 @@ fun BubbleProApp(
                                         onToggleIsland = viewModel::toggleIslandActive,
                                         onNavigateTab = viewModel::selectTab,
                                         onLaunchApp = viewModel::launchFloatingApp,
+                                        onPopFloatingWindows = popFloatingWindowsAction,
+                                        onRequestOverlayPermission = {
+                                            viewModel.openOverlayPermissionSettings(context)
+                                        },
+                                        onFloatToHome = floatToHomeAction,
                                         onOpenModal = { viewModel.openModal(it) },
                                         onTapHeroMascot = viewModel::interactWithBubbiMascot,
                                         modifier = Modifier.padding(bottom = bottomPad),
@@ -233,6 +226,10 @@ fun BubbleProApp(
                                         onCloseWindow = viewModel::closeFloatingWindow,
                                         onToggleShowAllWindows = viewModel::toggleShowAllActiveWindows,
                                         onToggleBubbleDock = viewModel::toggleBubbleDock,
+                                        onRequestOverlayPermission = {
+                                            viewModel.openOverlayPermissionSettings(context)
+                                        },
+                                        onFloatToHome = floatToHomeAction,
                                         onOpenModal = { viewModel.openModal(it) },
                                         modifier = Modifier.padding(bottom = bottomPad),
                                     )
@@ -278,63 +275,47 @@ fun BubbleProApp(
                         }
                     }
 
-                    // Persistent Interactive Dynamic Island Pill (floating at top-center over content)
-                    InteractiveDynamicIsland(
-                        state = state,
-                        onToggleExpanded = viewModel::toggleIslandExpanded,
-                        onSetExpanded = viewModel::setIslandExpanded,
-                        onTapMascot = viewModel::interactWithBubbiMascot,
-                        onSelectMood = viewModel::setBubbiMood,
-                        onTogglePlay = viewModel::togglePlayPause,
-                        onNextTrack = viewModel::nextTrack,
-                        onPrevTrack = viewModel::previousTrack,
-                        onSeekTrack = viewModel::seekTrackTo,
-                        onSeekToLyric = viewModel::seekToLyricLine,
-                        onExecuteGesture = viewModel::executeMappedGesture,
-                    )
+                    // When the real WindowManager BubbleOverlayService is running, it draws
+                    // Dynamic Island, Edge Dock & Floating Windows system-wide on top of everything.
+                    // Render in-app fallback only when overlay permission hasn't been granted yet.
+                    if (!state.systemOverlayRunning) {
+                        InteractiveDynamicIsland(
+                            state = state,
+                            onToggleExpanded = viewModel::toggleIslandExpanded,
+                            onSetExpanded = viewModel::setIslandExpanded,
+                            onTapMascot = viewModel::interactWithBubbiMascot,
+                            onSelectMood = viewModel::setBubbiMood,
+                            onTogglePlay = viewModel::togglePlayPause,
+                            onNextTrack = viewModel::nextTrack,
+                            onPrevTrack = viewModel::previousTrack,
+                            onSeekTrack = viewModel::seekTrackTo,
+                            onSeekToLyric = viewModel::seekToLyricLine,
+                            onExecuteGesture = viewModel::executeMappedGesture,
+                        )
 
-                    // Edge-summoned Floating Bubble Dock when Bubble & Bubble Dock are active
-                    FloatingEdgeBubbleDock(
-                        visible = state.bubbleActive && state.bubbleDockEnabled,
-                        isSummoned = state.isDockSummoned,
-                        dockApps = state.dockApps,
-                        bubbiMood = state.bubbiMood,
-                        tapNonce = state.bubbiTapNonce,
-                        animationSpeed = state.animationSpeed,
-                        onSetSummoned = viewModel::summonBubbleDock,
-                        onLaunchApp = viewModel::launchFloatingApp,
-                    )
+                        FloatingEdgeBubbleDock(
+                            visible = state.bubbleActive && state.bubbleDockEnabled,
+                            isSummoned = state.isDockSummoned,
+                            dockApps = state.dockApps,
+                            bubbiMood = state.bubbiMood,
+                            tapNonce = state.bubbiTapNonce,
+                            animationSpeed = state.animationSpeed,
+                            onSetSummoned = viewModel::summonBubbleDock,
+                            onLaunchApp = viewModel::launchFloatingApp,
+                        )
 
-                    // Real status banner: backup paths, launch results, permission guidance
-                    val bannerMessage = state.statusBannerMessage
-                    if (bannerMessage != null) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .background(Color(0xE61A1A2E), RoundedCornerShape(14.dp))
-                                .clickable { viewModel.clearBanner() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = bannerMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
-                            )
-                        }
+                        FloatingWindowOverlayLayer(
+                            windows = state.overlayWindows,
+                            layoutPreset = state.selectedLayoutPreset,
+                            sizeScale = state.bubbleSizeScale,
+                            isPlayingMusic = state.isPlaying,
+                            onTogglePlay = viewModel::togglePlayPause,
+                            onToggleMinimize = viewModel::toggleMinimizeWindow,
+                            onToggleSize = viewModel::toggleWindowSize,
+                            onCloseTask = viewModel::closeFloatingWindow,
+                            onOpenNativeFreeform = { app -> viewModel.launchNativeAppFreeform(context, app) },
+                        )
                     }
-
-                    // Bounded Multi-Window Floating Preview Overlays
-                    FloatingWindowOverlayLayer(
-                        windows = state.overlayWindows,
-                        layoutPreset = state.selectedLayoutPreset,
-                        sizeScale = state.bubbleSizeScale,
-                        isPlayingMusic = state.isPlaying,
-                        onTogglePlay = viewModel::togglePlayPause,
-                        onDismiss = { id -> viewModel.dismissWindowPreview(id) },
-                        onCloseTask = viewModel::closeFloatingWindow,
-                    )
                 }
             }
 

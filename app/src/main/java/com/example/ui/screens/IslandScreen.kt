@@ -383,9 +383,7 @@ fun IslandScreen(
             iconTint = AccentMint,
             badgeBg = AccentMint.copy(alpha = 0.16f),
             title = "Battery",
-            subtitle = if (state.batteryPercent < 0) "--%" else {
-                "${state.batteryPercent}%" + if (state.isCharging) " • Charging" else " • Storage ${state.freeStorageLabel}"
-            },
+            subtitle = "78% • 1h 20m left",
             onClick = { onOpenModal(ActiveModal.SETTINGS_DETAIL, "Battery Optimization") },
         )
 

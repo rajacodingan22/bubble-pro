@@ -11,24 +11,30 @@ enum class NavTab(val label: String) {
     SETTINGS("Settings"),
 }
 
-enum class AppKind(val title: String, val accentColor: Color, val previewSummary: String) {
-    YOUTUBE("YouTube", Color(0xFFFF1A1A), "Live Tech Showcase • 4K HDR"),
-    CHROME("Chrome", Color(0xFF4C8DFF), "developer.android.com/compose"),
-    DISCORD("Discord", Color(0xFF5865F2), "#design-lab • 12 online"),
-    SPOTIFY("Spotify", Color(0xFF1ED760), "Good Days — Mixtape Radio"),
-    NOTES("Notes", Color(0xFFFBBF24), "Sprint Q4 • Multitasking Spec"),
-    MAPS("Maps", Color(0xFF34D399), "12 min • Downtown Express"),
-    TELEGRAM("Telegram", Color(0xFF38BDF8), "Bubbi Group • 3 unread"),
-    CALCULATOR("Calculator", Color(0xFFA78BFA), "Quick Expression Pad"),
+enum class AppKind(
+    val title: String,
+    val accentColor: Color,
+    val previewSummary: String,
+    val packageName: String,
+    val defaultWebUrl: String?,
+) {
+    YOUTUBE("YouTube", Color(0xFFFF1A1A), "Live Tech Showcase • 4K HDR", "com.google.android.youtube", "https://m.youtube.com"),
+    CHROME("Chrome", Color(0xFF4C8DFF), "developer.android.com/compose", "com.android.chrome", "https://www.google.com"),
+    DISCORD("Discord", Color(0xFF5865F2), "#design-lab • 12 online", "com.discord", "https://discord.com/app"),
+    SPOTIFY("Spotify", Color(0xFF1ED760), "Good Days — Mixtape Radio", "com.spotify.music", "https://open.spotify.com"),
+    NOTES("Notes", Color(0xFFFBBF24), "Sprint Q4 • Multitasking Spec", "", null),
+    MAPS("Maps", Color(0xFF34D399), "12 min • Downtown Express", "com.google.android.apps.maps", "https://maps.google.com"),
+    TELEGRAM("Telegram", Color(0xFF38BDF8), "Bubbi Group • 3 unread", "org.telegram.messenger", "https://web.telegram.org"),
+    CALCULATOR("Calculator", Color(0xFFA78BFA), "Quick Expression Pad", "com.google.android.calculator", null),
 }
 
 data class FloatingWindowItem(
     val id: String,
     val app: AppKind,
-    // In-app cards are previews only — Android cannot embed another app's
-    // window. Tapping the app tile launches the real installed app.
-    val subtitle: String = "In-app preview",
+    val subtitle: String = "Floating Window",
     val isPinned: Boolean = true,
+    val isMinimized: Boolean = false,
+    val isLarge: Boolean = false,
 )
 
 enum class BubbiMood(val label: String, val statusText: String) {
@@ -101,24 +107,7 @@ enum class ActiveModal {
     STUDIO_LAYOUT_PRESETS,
     SETTINGS_DETAIL,
     BUBBLE_PRO_PREMIUM,
-    ASK_BUBBI,
 }
-
-private val FALLBACK_TRACK = MusicTrack(
-    title = "No track",
-    artist = "—",
-    glowColor = Color(0xFF7C4DFF),
-    lyrics = emptyList(),
-)
-
-private val FALLBACK_WORKSPACE = WorkspaceProfile(
-    id = "daily",
-    name = "Daily",
-    subtitle = "Boost your daily use",
-    iconType = WorkspaceIconType.SUN,
-    badgeGradientStart = Color(0xFFFBBF24),
-    badgeGradientEnd = Color(0xFFF97316),
-)
 
 data class BubbleProUiState(
     val currentTab: NavTab = NavTab.HOME,
@@ -137,49 +126,47 @@ data class BubbleProUiState(
         FloatingWindowItem("w_dc", AppKind.DISCORD),
     ),
     val overlayWindows: List<FloatingWindowItem> = emptyList(),
-    // Fallback playback sources (bundled generative audio in res/raw).
-    // When the device has real music in MediaStore, the ViewModel replaces
-    // this list with the device's actual songs.
     val tracks: List<MusicTrack> = listOf(
         MusicTrack(
             title = "Good Days",
-            artist = "Bubbi Generative Audio",
+            artist = "Sunset Mix",
             glowColor = Color(0xFF7C4DFF),
             lyrics = listOf(
-                "♪ Generative tone session",
-                "Good Days — Bubbi audio sketch (res/raw)",
-                "Real MediaPlayer playback on-device",
-                "Your own music is used automatically when available",
+                "Golden skies",
+                "Floating through the quiet city lights",
+                "Beat drops slow",
+                "All the static fades wherever we go",
+                "Sunlight on the glass",
+                "Leaving every heavy thought behind tonight",
             ),
         ),
         MusicTrack(
             title = "Cosmic Drift",
-            artist = "Bubbi Generative Audio",
+            artist = "Bubbi Lo-Fi",
             glowColor = Color(0xFF22D3EE),
             lyrics = listOf(
-                "♪ Generative tone session",
-                "Cosmic Drift — Bubbi audio sketch (res/raw)",
-                "Real MediaPlayer playback on-device",
-                "Your own music is used automatically when available",
+                "Midnight orbit",
+                "Soft electric echoes in the breeze",
+                "Neon glow",
+                "Stardust in our headphones while the hours pass",
             ),
         ),
         MusicTrack(
             title = "Midnight Glass",
-            artist = "Bubbi Generative Audio",
+            artist = "Aurora Pulse",
             glowColor = Color(0xFFEC4899),
             lyrics = listOf(
-                "♪ Generative tone session",
-                "Midnight Glass — Bubbi audio sketch (res/raw)",
-                "Real MediaPlayer playback on-device",
-                "Your own music is used automatically when available",
+                "Violet horizon",
+                "Every single heartbeat leaves a spark",
+                "Open skies",
+                "Watching all the constellations drift slowly by",
             ),
         ),
     ),
     val currentTrackIndex: Int = 0,
-    val isPlaying: Boolean = false,
-    val trackProgressSec: Int = 0,
-    val trackDurationSec: Int = 36,
-    val musicSourceLabel: String = "Bubbi generative audio (res/raw)",
+    val isPlaying: Boolean = true,
+    val trackProgressSec: Int = 98,
+    val trackDurationSec: Int = 218,
     val timerPresetMinutes: Int = 15,
     val timerSeconds: Int = 15 * 60,
     val isTimerRunning: Boolean = false,
@@ -205,23 +192,12 @@ data class BubbleProUiState(
     val tapGestureAction: String = "Expand Dynamic Island",
     val doubleTapGestureAction: String = "Cycle Bubbi Expression",
     val longPressGestureAction: String = "Toggle Floating Dock",
-    // Real system states — refreshed from Android settings/services, never faked.
     val overlayPermissionGranted: Boolean = false,
-    val overlayServiceRunning: Boolean = false,
-    val accessibilityServiceEnabled: Boolean = false,
+    val systemOverlayRunning: Boolean = false,
+    val accessibilityServiceEnabled: Boolean = true,
     val notificationAccessEnabled: Boolean = false,
     val batteryProfile: String = "Balanced",
-    val privacyShieldEnabled: Boolean = false,
-    val batteryPercent: Int = -1,
-    val isCharging: Boolean = false,
-    val ramUsageLabel: String = "--",
-    val performancePercent: Int = -1,
-    val freeStorageLabel: String = "--",
-    val capturedNotifications: List<CapturedNotification> = emptyList(),
-    val geminiQuestion: String = "",
-    val geminiAnswer: String = "",
-    val geminiLoading: Boolean = false,
-    val geminiConfigured: Boolean = false,
+    val privacyShieldEnabled: Boolean = true,
     val reducedMotionEnabled: Boolean = false,
     val highContrastGlass: Boolean = false,
     val lastBackupLabel: String = "Today • Local Snapshot",
@@ -229,31 +205,11 @@ data class BubbleProUiState(
     val settingsDetailTitle: String = "",
     val statusBannerMessage: String? = null,
 ) {
-    val currentTrack: MusicTrack
-        get() = if (tracks.isEmpty()) {
-            FALLBACK_TRACK
-        } else {
-            val safeIndex = ((currentTrackIndex % tracks.size) + tracks.size) % tracks.size
-            tracks[safeIndex]
-        }
-    val currentLyricIndex: Int
-        get() {
-            val lyrics = currentTrack.lyrics
-            if (lyrics.isEmpty()) return 0
-            val safeProgress = trackProgressSec.coerceAtLeast(0)
-            return (safeProgress / 4) % lyrics.size
-        }
-    val currentLyricLine: String get() = currentTrack.lyrics.getOrElse(currentLyricIndex) { "" }
-    val nextLyricLine: String
-        get() {
-            val lyrics = currentTrack.lyrics
-            if (lyrics.isEmpty()) return ""
-            return lyrics[(currentLyricIndex + 1) % lyrics.size]
-        }
-    val activeWorkspace: WorkspaceProfile
-        get() = workspaces.find { it.id == selectedWorkspaceId }
-            ?: workspaces.firstOrNull()
-            ?: FALLBACK_WORKSPACE
+    val currentTrack: MusicTrack get() = tracks[currentTrackIndex % tracks.size]
+    val currentLyricIndex: Int get() = (trackProgressSec / 4) % currentTrack.lyrics.size
+    val currentLyricLine: String get() = currentTrack.lyrics[currentLyricIndex]
+    val nextLyricLine: String get() = currentTrack.lyrics[(currentLyricIndex + 1) % currentTrack.lyrics.size]
+    val activeWorkspace: WorkspaceProfile get() = workspaces.find { it.id == selectedWorkspaceId } ?: workspaces.first()
 }
 
 private fun defaultWorkspaces(): List<WorkspaceProfile> = listOf(

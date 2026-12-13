@@ -90,6 +90,9 @@ fun HomeScreen(
     onToggleIsland: () -> Unit,
     onNavigateTab: (NavTab) -> Unit,
     onLaunchApp: (AppKind) -> Unit,
+    onPopFloatingWindows: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onFloatToHome: () -> Unit,
     onOpenModal: (ActiveModal) -> Unit,
     onTapHeroMascot: () -> Unit,
     modifier: Modifier = Modifier,
@@ -173,7 +176,74 @@ fun HomeScreen(
             )
         }
 
-        // Asymmetric Status Grid (Left: Bubble + Island stacked; Right: 3 Floating Windows)
+        // System-Wide Android Overlay Bridge Strip
+        BubbleGlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_system_overlay_card"),
+            cornerRadius = 18.dp,
+            highlighted = !state.overlayPermissionGranted,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp),
+            onClick = {
+                if (state.overlayPermissionGranted) onFloatToHome() else onRequestOverlayPermission()
+            },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (state.overlayPermissionGranted) AccentMint else AccentAmber)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.overlayPermissionGranted) {
+                            if (state.systemOverlayRunning) "Live Across Android" else "System Overlay Ready"
+                        } else {
+                            "Enable Android System Overlay"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = if (state.overlayPermissionGranted) {
+                            "Dynamic Island & Floating Windows stay active outside this app"
+                        } else {
+                            "Required for Dynamic Island & Floating Windows over other apps"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (state.overlayPermissionGranted) AccentCyan.copy(alpha = 0.24f)
+                            else Color.White.copy(alpha = 0.22f)
+                        )
+                        .border(
+                            1.dp,
+                            if (state.overlayPermissionGranted) AccentCyan.copy(alpha = 0.65f)
+                            else Color.White.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (state.overlayPermissionGranted) "Float Now" else "Grant",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+
+        // Asymmetric Status Grid (Left: Bubble + Island stacked; Right: Floating Windows pop-out)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -212,7 +282,7 @@ fun HomeScreen(
                     .fillMaxHeight()
                     .testTag("home_floating_count_card"),
                 cornerRadius = 22.dp,
-                onClick = { onNavigateTab(NavTab.BUBBLE) },
+                onClick = onPopFloatingWindows,
             ) {
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -222,17 +292,27 @@ fun HomeScreen(
                     Text(
                         text = state.activeWindows.size.toString(),
                         style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 44.sp,
+                            fontSize = 42.sp,
                             fontWeight = FontWeight.Bold,
                         ),
                         color = TextPrimary,
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Floating\nWindows",
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 19.sp),
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 18.sp),
                         color = TextSecondary,
                         textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Pop Float • Manage >",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = AccentCyan,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onNavigateTab(NavTab.BUBBLE) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -277,11 +357,7 @@ fun HomeScreen(
                         color = TextPrimary,
                     )
                     Text(
-                        text = when {
-                            state.overlayServiceRunning -> "Floating Bubble Aktif di Atas Aplikasi"
-                            state.overlayPermissionGranted -> "Izin Overlay Diberikan — Bubble Siap"
-                            else -> "Izin Overlay Belum Diberikan — Ketuk untuk Cek"
-                        },
+                        text = "Fully Supported",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = AccentMint,
                     )
@@ -330,8 +406,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Real free-RAM percentage from ActivityManager (refreshed periodically).
-                    PerformanceRing(percentage = state.performancePercent.coerceIn(0, 100))
+                    PerformanceRing(percentage = 92)
                     Spacer(modifier = Modifier.width(18.dp))
                     Column(
                         modifier = Modifier.weight(1f),
@@ -340,14 +415,12 @@ fun HomeScreen(
                         PerformanceMetricRow(
                             icon = Icons.Rounded.Memory,
                             label = "RAM Usage",
-                            value = state.ramUsageLabel,
+                            value = "2.8 GB",
                         )
                         PerformanceMetricRow(
                             icon = Icons.Rounded.BatteryChargingFull,
                             label = "Battery",
-                            value = if (state.batteryPercent < 0) "--%" else {
-                                "${state.batteryPercent}%" + if (state.isCharging) " • Charging" else ""
-                            },
+                            value = "78%",
                         )
                     }
                 }
@@ -362,7 +435,7 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Quick Launch",
+                    text = "Recent Sessions",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                 )

@@ -1,323 +1,723 @@
 package com.example.service
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
-import com.example.core.DeviceInfo
+import com.example.model.BubbleProUiState
+import com.example.model.FloatingWindowItem
+import com.example.runtime.BubbleRuntimeController
+import com.example.ui.components.AppShortcutTile
+import com.example.ui.components.BubbiOrbMascot
+import com.example.ui.components.FloatingWindowCardContent
+import com.example.ui.components.InteractiveDynamicIsland
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.BubbleProTheme
+import com.example.ui.theme.LocalStudioAccent
+import com.example.ui.theme.StudioThemeOptions
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.customStudioThemeFromHue
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
-/**
- * Real system-wide floating bubble (TYPE_APPLICATION_OVERLAY).
- * Drag the bubble anywhere; tap it to open a panel listing the device's
- * real launcher apps — tapping one launches that app for real.
- * Requires the "Display over other apps" permission, started explicitly
- * by the user from the app (foreground service, specialUse type).
- */
-class BubbleOverlayService : Service() {
+class BubbleOverlayService :
+    Service(),
+    LifecycleOwner,
+    ViewModelStoreOwner,
+    SavedStateRegistryOwner {
+
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val store = ViewModelStore()
+    private val savedStateRegistryController = SavedStateRegistryController.create(this)
+
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val viewModelStore: ViewModelStore get() = store
+    override val savedStateRegistry: SavedStateRegistry
+        get() = savedStateRegistryController.savedStateRegistry
 
     private lateinit var windowManager: WindowManager
-    private var bubbleView: BubbleDragView? = null
-    private var panelView: View? = null
-    private var bubbleParams: WindowManager.LayoutParams? = null
-    private var panelVisible = false
+    private lateinit var controller: BubbleRuntimeController
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private var islandView: ComposeView? = null
+    private var islandParams: WindowManager.LayoutParams? = null
+
+    private var dockView: ComposeView? = null
+    private var dockParams: WindowManager.LayoutParams? = null
+    private var dockRightSide = true
+    private var dockOffsetY = 0
+    private var isDraggingDock = false
+
+    private data class FloatingHost(
+        val id: String,
+        val view: ComposeView,
+        val params: WindowManager.LayoutParams,
+        val itemState: MutableState<FloatingWindowItem>,
+    )
+
+    private val floatingHosts = linkedMapOf<String, FloatingHost>()
 
     override fun onCreate() {
         super.onCreate()
+        savedStateRegistryController.performAttach()
+        savedStateRegistryController.performRestore(null)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        startForegroundWithNotification()
-        showBubble()
-        isRunning = true
+        controller = BubbleRuntimeController.getInstance(applicationContext)
+        val (_, screenH) = screenSizePx()
+        dockOffsetY = (screenH * 0.48f).roundToInt()
+
+        createNotificationChannel()
+        startForegroundSafely()
+
+        if (!Settings.canDrawOverlays(this)) {
+            controller.setSystemOverlayRunning(false)
+            stopSelf()
+            return
+        }
+
+        controller.setSystemOverlayRunning(true)
+
+        lifecycleScope.launch {
+            controller.uiState.collectLatest { state ->
+                if (!Settings.canDrawOverlays(this@BubbleOverlayService)) {
+                    controller.setSystemOverlayRunning(false)
+                    stopSelf()
+                    return@collectLatest
+                }
+                if (!state.islandActive && !state.bubbleActive) {
+                    controller.setSystemOverlayRunning(false)
+                    stopSelf()
+                    return@collectLatest
+                }
+                syncIslandOverlay(state.islandActive)
+                syncDockOverlay(state)
+                syncFloatingWindows(state)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            controller.setSystemOverlayRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
+        startForegroundSafely()
         return START_STICKY
     }
 
     override fun onDestroy() {
-        removePanel()
-        bubbleView?.let { runCatching { windowManager.removeView(it) } }
-        bubbleView = null
-        isRunning = false
+        removeIslandOverlay()
+        removeDockOverlay()
+        floatingHosts.values.toList().forEach { host ->
+            removeComposeOverlayView(host.view)
+        }
+        floatingHosts.clear()
+
+        if (::controller.isInitialized) {
+            controller.setSystemOverlayRunning(false)
+        }
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        store.clear()
         super.onDestroy()
     }
 
-    private fun startForegroundWithNotification() {
-        val channelId = "bubble_overlay"
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundSafely() {
+        val notification = buildNotification()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+    }
+
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
-                channelId,
-                "Bubble Pro floating bubble",
+                CHANNEL_ID,
+                getString(R.string.overlay_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
-            )
-            (getSystemService(NotificationManager::class.java))?.createNotificationChannel(channel)
+            ).apply {
+                description = "Keeps Dynamic Island and Floating Windows active across Android"
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
         }
-        val openApp = PendingIntent.getActivity(
+    }
+
+    private fun buildNotification(): Notification {
+        val openHubIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val openPending = PendingIntent.getActivity(
             this,
-            0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            100,
+            openHubIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopService = PendingIntent.getService(
+
+        val stopIntent = Intent(this, BubbleOverlayService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
             this,
-            1,
-            Intent(this, BubbleOverlayService::class.java).setAction(ACTION_STOP),
+            101,
+            stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(this, channelId)
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Bubble Pro")
-            .setContentText("Floating bubble aktif — ketuk untuk membuka aplikasi")
-            .setContentIntent(openApp)
+            .setContentTitle("Bubble Pro Overlay Active")
+            .setContentText("Dynamic Island & Floating Windows are live over Android")
+            .setContentIntent(openPending)
             .setOngoing(true)
-            .addAction(0, "Stop", stopService)
+            .setSilent(true)
+            .addAction(0, "Open Hub", openPending)
+            .addAction(0, "Stop", stopPending)
             .build()
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
         }
     }
 
-    private fun showBubble() {
-        if (bubbleView != null) return
-        val sizePx = (56 * resources.displayMetrics.density).toInt()
-        val params = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (16 * resources.displayMetrics.density).toInt()
-            y = (220 * resources.displayMetrics.density).toInt()
+    private fun baseOverlayFlags(focusable: Boolean = false): Int {
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        if (!focusable) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
-        val view = BubbleDragView(this) { togglePanel() }
-        bubbleView = view
-        bubbleParams = params
-        windowManager.addView(view, params)
+        return flags
     }
 
-    private fun togglePanel() {
-        if (panelVisible) removePanel() else showPanel()
-    }
-
-    private fun showPanel() {
-        if (panelView != null) return
-        val density = resources.displayMetrics.density
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                cornerRadius = 18 * density
-                setColor(Color.argb(242, 18, 18, 38))
-                setStroke((1 * density).toInt(), Color.argb(180, 255, 255, 255))
-            }
-            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = "Bubble Pro — Launch App"
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val close = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-            setOnClickListener { removePanel() }
-        }
-        header.addView(title)
-        header.addView(close)
-        panel.addView(header)
-
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val apps = DeviceInfo.installedLauncherApps(this)
-        if (apps.isEmpty()) {
-            val empty = TextView(this).apply {
-                text = "Tidak ada aplikasi launcher terdeteksi di perangkat ini."
-                setTextColor(Color.LTGRAY)
-                textSize = 13f
-            }
-            list.addView(empty)
-        } else {
-            for (app in apps) {
-                val row = TextView(this).apply {
-                    text = app.label
-                    setTextColor(Color.WHITE)
-                    textSize = 15f
-                    setPadding((8 * density).toInt(), (11 * density).toInt(), (8 * density).toInt(), (11 * density).toInt())
-                    setOnClickListener {
-                        val launched = DeviceInfo.launchPackage(this@BubbleOverlayService, app.packageName, freeform = false)
-                        Toast.makeText(
-                            this@BubbleOverlayService,
-                            if (launched) "${app.label} dibuka" else "${app.label} gagal dibuka",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        removePanel()
-                    }
+    private fun createServiceComposeView(content: @Composable () -> Unit): ComposeView {
+        return ComposeView(this).apply {
+            setViewTreeLifecycleOwner(this@BubbleOverlayService)
+            setViewTreeViewModelStoreOwner(this@BubbleOverlayService)
+            setViewTreeSavedStateRegistryOwner(this@BubbleOverlayService)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                val state by controller.uiState.collectAsStateWithLifecycle()
+                val accentOption = if (state.selectedThemeIndex == -1) {
+                    customStudioThemeFromHue(state.customThemeHue)
+                } else {
+                    StudioThemeOptions.getOrElse(state.selectedThemeIndex) { StudioThemeOptions.first() }
                 }
-                list.addView(row)
+                BubbleProTheme(
+                    accentOption = accentOption,
+                    iconShape = state.selectedIconShape,
+                    highContrastGlass = state.highContrastGlass,
+                ) {
+                    content()
+                }
             }
         }
-        val scroll = ScrollView(this).apply {
-            addView(list)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (380 * density).toInt(),
-            )
-        }
-        panel.addView(scroll)
+    }
 
+    private fun removeComposeOverlayView(view: ComposeView?) {
+        if (view == null) return
+        runCatching {
+            view.disposeComposition()
+            if (view.isAttachedToWindow) {
+                windowManager.removeViewImmediate(view)
+            }
+        }
+    }
+
+    private fun syncIslandOverlay(islandActive: Boolean) {
+        if (!islandActive) {
+            removeIslandOverlay()
+            return
+        }
+        if (islandView != null) return
+
+        val (screenW, _) = screenSizePx()
+        val screenWidthDp = (screenW / resources.displayMetrics.density).dp
         val params = WindowManager.LayoutParams(
-            (300 * density).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            baseOverlayFlags() or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = (8 * density).toInt()
-            y = (90 * density).toInt()
-        }
-        panelView = panel
-        windowManager.addView(panel, params)
-        panelVisible = true
-    }
-
-    private fun removePanel() {
-        panelView?.let { runCatching { windowManager.removeView(it) } }
-        panelView = null
-        panelVisible = false
-    }
-
-    /** Draggable circular bubble; a tap (no drag) fires [onTap]. */
-    private inner class BubbleDragView(context: Context, private val onTap: () -> Unit) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var downX = 0f
-        private var downY = 0f
-        private var startX = 0
-        private var startY = 0
-        private var dragged = false
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val radius = minOf(width, height) / 2f
-            paint.color = Color.argb(235, 124, 77, 255)
-            canvas.drawCircle(width / 2f, height / 2f, radius, paint)
-            paint.color = Color.argb(90, 255, 255, 255)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f
-            canvas.drawCircle(width / 2f, height / 2f, radius - 3f, paint)
-            paint.style = Paint.Style.FILL
-            paint.color = Color.WHITE
-            paint.textSize = radius * 0.95f
-            paint.typeface = Typeface.DEFAULT_BOLD
-            paint.textAlign = Paint.Align.CENTER
-            canvas.drawText("B", width / 2f, height / 2f + radius * 0.38f, paint)
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dpToPx(6)
         }
 
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val params = bubbleParams ?: return super.onTouchEvent(event)
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = params.x
-                    startY = params.y
-                    dragged = false
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (kotlin.math.abs(dx) > 12f || kotlin.math.abs(dy) > 12f) dragged = true
-                    if (dragged) {
-                        params.x = startX + dx.toInt()
-                        params.y = startY + dy.toInt()
-                        runCatching { windowManager.updateViewLayout(this, params) }
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!dragged) {
-                        performClick()
-                        onTap()
-                    }
-                    return true
+        val view = createServiceComposeView {
+            val state by controller.uiState.collectAsStateWithLifecycle()
+            InteractiveDynamicIsland(
+                state = state,
+                onToggleExpanded = controller::toggleIslandExpanded,
+                onSetExpanded = controller::setIslandExpanded,
+                onTapMascot = controller::interactWithBubbiMascot,
+                onSelectMood = controller::setBubbiMood,
+                onTogglePlay = controller::togglePlayPause,
+                onNextTrack = controller::nextTrack,
+                onPrevTrack = controller::previousTrack,
+                onSeekTrack = controller::seekTrackTo,
+                onSeekToLyric = controller::seekToLyricLine,
+                onExecuteGesture = controller::executeMappedGesture,
+                applyStatusBarPadding = false,
+                maxAvailableWidthDp = (screenWidthDp - 16.dp).coerceAtLeast(240.dp),
+            )
+        }
+
+        runCatching {
+            windowManager.addView(view, params)
+            islandView = view
+            islandParams = params
+        }
+    }
+
+    private fun removeIslandOverlay() {
+        removeComposeOverlayView(islandView)
+        islandView = null
+        islandParams = null
+    }
+
+    private fun syncDockOverlay(state: BubbleProUiState) {
+        val showDock = state.bubbleActive && state.bubbleDockEnabled
+        if (!showDock) {
+            removeDockOverlay()
+            return
+        }
+
+        if (dockView == null) {
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                baseOverlayFlags(),
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or (if (dockRightSide) Gravity.END else Gravity.START)
+                x = if (state.isDockSummoned) dpToPx(8) else 0
+                y = dockOffsetY
+            }
+
+            val view = createServiceComposeView {
+                val liveState by controller.uiState.collectAsStateWithLifecycle()
+                SystemEdgeDockContent(
+                    state = liveState,
+                    isRightSide = dockRightSide,
+                    onSetSummoned = { summoned ->
+                        controller.summonBubbleDock(summoned)
+                    },
+                    onLaunchApp = { app ->
+                        controller.launchFloatingApp(app)
+                        controller.summonBubbleDock(false)
+                    },
+                    onDragStart = {
+                        isDraggingDock = true
+                        val cur = dockParams ?: return@SystemEdgeDockContent
+                        val (screenW, _) = screenSizePx()
+                        val viewWidth = dockView?.width?.takeIf { it > 0 } ?: dpToPx(56)
+                        cur.gravity = Gravity.TOP or Gravity.START
+                        cur.x = if (dockRightSide) (screenW - viewWidth - cur.x).coerceAtLeast(0) else cur.x
+                        runCatching { windowManager.updateViewLayout(dockView, cur) }
+                    },
+                    onDragDelta = { dx, dy ->
+                        val cur = dockParams ?: return@SystemEdgeDockContent
+                        val (screenW, screenH) = screenSizePx()
+                        val viewWidth = dockView?.width?.takeIf { it > 0 } ?: dpToPx(56)
+                        cur.x = (cur.x + dx.roundToInt()).coerceIn(0, (screenW - viewWidth).coerceAtLeast(0))
+                        dockOffsetY = (dockOffsetY + dy.roundToInt()).coerceIn(dpToPx(90), screenH - dpToPx(140))
+                        cur.y = dockOffsetY
+                        runCatching { windowManager.updateViewLayout(dockView, cur) }
+                    },
+                    onDragEnd = {
+                        isDraggingDock = false
+                        val cur = dockParams ?: return@SystemEdgeDockContent
+                        val (screenW, _) = screenSizePx()
+                        val viewWidth = dockView?.width?.takeIf { it > 0 } ?: dpToPx(56)
+                        dockRightSide = (cur.x + viewWidth / 2) > (screenW / 2)
+                        cur.gravity = Gravity.TOP or (if (dockRightSide) Gravity.END else Gravity.START)
+                        cur.x = if (controller.uiState.value.isDockSummoned) dpToPx(8) else 0
+                        cur.y = dockOffsetY
+                        runCatching { windowManager.updateViewLayout(dockView, cur) }
+                    },
+                )
+            }
+
+            runCatching {
+                windowManager.addView(view, params)
+                dockView = view
+                dockParams = params
+            }
+        } else if (!isDraggingDock) {
+            dockParams?.let { cur ->
+                val targetGravity = Gravity.TOP or (if (dockRightSide) Gravity.END else Gravity.START)
+                val targetX = if (state.isDockSummoned) dpToPx(8) else 0
+                if (cur.gravity != targetGravity || cur.x != targetX || cur.y != dockOffsetY) {
+                    cur.gravity = targetGravity
+                    cur.x = targetX
+                    cur.y = dockOffsetY
+                    runCatching { windowManager.updateViewLayout(dockView, cur) }
                 }
             }
-            return super.onTouchEvent(event)
+        }
+    }
+
+    private fun removeDockOverlay() {
+        removeComposeOverlayView(dockView)
+        dockView = null
+        dockParams = null
+        isDraggingDock = false
+    }
+
+    private fun syncFloatingWindows(state: BubbleProUiState) {
+        val activeOverlays = if (state.bubbleActive) state.overlayWindows.take(2) else emptyList()
+        val desiredIds = activeOverlays.map { it.id }.toSet()
+
+        // Remove closed windows
+        val toRemove = floatingHosts.keys.filterNot { it in desiredIds }
+        toRemove.forEach { id ->
+            floatingHosts.remove(id)?.let { host ->
+                removeComposeOverlayView(host.view)
+            }
         }
 
-        override fun performClick(): Boolean = super.performClick()
+        val (screenW, screenH) = screenSizePx()
+        activeOverlays.forEachIndexed { index, item ->
+            val existing = floatingHosts[item.id]
+            if (existing != null) {
+                existing.itemState.value = item
+            } else {
+                val itemState = mutableStateOf(item)
+                val defaultCardW = dpToPx(276)
+                val startX = if (index == 0) {
+                    ((screenW - defaultCardW) / 2).coerceAtLeast(dpToPx(10))
+                } else {
+                    dpToPx(14)
+                }
+                val startY = if (index == 0) dpToPx(106) else dpToPx(310).coerceAtMost(screenH - dpToPx(240))
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayWindowType(),
+                    baseOverlayFlags(focusable = false),
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = startX
+                    y = startY
+                }
+
+                val view = createServiceComposeView {
+                    val liveState by controller.uiState.collectAsStateWithLifecycle()
+                    val currentItem = itemState.value
+                    val baseWidth = if (currentItem.isLarge) 326f else 274f
+                    val scaledWidth = (baseWidth * liveState.bubbleSizeScale.coerceIn(0.85f, 1.15f)).dp
+                    val bodyHeight = if (currentItem.isLarge) 248.dp else 156.dp
+
+                    FloatingWindowCardContent(
+                        window = currentItem,
+                        cardWidth = scaledWidth,
+                        cardBodyHeight = bodyHeight,
+                        isPlayingMusic = liveState.isPlaying,
+                        onTogglePlay = controller::togglePlayPause,
+                        onToggleMinimize = { controller.toggleMinimizeWindow(currentItem.id) },
+                        onToggleSize = { controller.toggleWindowSize(currentItem.id) },
+                        onCloseTask = { controller.closeFloatingWindow(currentItem.id) },
+                        onOpenNativeFreeform = {
+                            controller.launchNativeAppFreeform(this@BubbleOverlayService, currentItem.app)
+                        },
+                        onRequestKeyboardFocus = { focusable ->
+                            floatingHosts[currentItem.id]?.let { host ->
+                                host.params.flags = baseOverlayFlags(focusable = focusable)
+                                runCatching { windowManager.updateViewLayout(host.view, host.params) }
+                            }
+                        },
+                        onDragDelta = { dx, dy ->
+                            floatingHosts[currentItem.id]?.let { host ->
+                                val (curW, curH) = screenSizePx()
+                                val wPx = host.view.width.takeIf { it > 0 } ?: dpToPx(120)
+                                val maxX = (curW - wPx / 2).coerceAtLeast(dpToPx(16))
+                                val maxY = (curH - dpToPx(84)).coerceAtLeast(dpToPx(80))
+                                host.params.x = (host.params.x + dx.roundToInt()).coerceIn(-wPx / 4, maxX)
+                                host.params.y = (host.params.y + dy.roundToInt()).coerceIn(dpToPx(44), maxY)
+                                runCatching { windowManager.updateViewLayout(host.view, host.params) }
+                            }
+                        },
+                    )
+                }
+
+                runCatching {
+                    windowManager.addView(view, params)
+                    floatingHosts[item.id] = FloatingHost(
+                        id = item.id,
+                        view = view,
+                        params = params,
+                        itemState = itemState,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun screenSizePx(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).roundToInt()
     }
 
     companion object {
-        const val ACTION_STOP = "com.example.BUBBLE_OVERLAY_STOP"
-        private const val NOTIFICATION_ID = 4201
+        private const val CHANNEL_ID = "bubble_overlay_channel"
+        private const val NOTIFICATION_ID = 7001
+        private const val ACTION_STOP = "com.example.action.STOP_OVERLAY"
+    }
+}
 
-        @Volatile var isRunning: Boolean = false
+@Composable
+private fun SystemEdgeDockContent(
+    state: BubbleProUiState,
+    isRightSide: Boolean,
+    onSetSummoned: (Boolean) -> Unit,
+    onLaunchApp: (com.example.model.AppKind) -> Unit,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit,
+) {
+    val accent = LocalStudioAccent.current
+    val haptic = LocalHapticFeedback.current
 
-        fun start(context: Context) {
-            val intent = Intent(context, BubbleOverlayService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+    if (!state.isDockSummoned) {
+        Box(
+            modifier = Modifier
+                .size(width = 20.dp, height = 70.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSetSummoned(true)
+                }
+                .pointerInput(isRightSide) {
+                    var triggered = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { triggered = false },
+                        onHorizontalDrag = { change, dragAmount ->
+                            val inward = if (isRightSide) dragAmount < -5f else dragAmount > 5f
+                            if (inward && !triggered) {
+                                triggered = true
+                                change.consume()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetSummoned(true)
+                            }
+                        },
+                    )
+                },
+            contentAlignment = if (isRightSide) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .size(width = 4.dp, height = 46.dp)
+                    .shadow(10.dp, CircleShape, ambientColor = accent.glow, spotColor = accent.primary)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                accent.primary.copy(alpha = 0.72f),
+                                AccentCyan.copy(alpha = 0.92f),
+                                accent.glow.copy(alpha = 0.72f),
+                            )
+                        )
+                    )
+            )
+        }
+        return
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(vertical = 4.dp),
+    ) {
+        val trayContent = @Composable {
+            AnimatedVisibility(
+                visible = state.isDockSummoned,
+                enter = fadeIn() + expandHorizontally(
+                    expandFrom = if (isRightSide) Alignment.End else Alignment.Start
+                ),
+                exit = fadeOut() + shrinkHorizontally(
+                    shrinkTowards = if (isRightSide) Alignment.End else Alignment.Start
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .shadow(16.dp, RoundedCornerShape(22.dp), ambientColor = accent.glow)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xEE12172D))
+                        .border(1.dp, accent.primary.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.dockApps.take(4).forEach { app ->
+                        AppShortcutTile(
+                            app = app,
+                            size = 38.dp,
+                            cornerRadius = 11.dp,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLaunchApp(app)
+                            },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .clickable { onSetSummoned(false) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Tuck Dock",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
 
-        fun stop(context: Context) {
-            context.startService(Intent(context, BubbleOverlayService::class.java).setAction(ACTION_STOP))
-            runCatching { context.stopService(Intent(context, BubbleOverlayService::class.java)) }
+        val handleOrb = @Composable {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .shadow(18.dp, CircleShape, ambientColor = accent.glow, spotColor = accent.primary)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF1B2342), Color(0xFF0A0D1B))))
+                    .border(1.2.dp, accent.primary.copy(alpha = 0.80f), CircleShape)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDragStart()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount.x, dragAmount.y)
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                        )
+                    }
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSetSummoned(false)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                BubbiOrbMascot(
+                    mood = state.bubbiMood,
+                    tapNonce = state.bubbiTapNonce,
+                    isPlayingMusic = false,
+                    animationSpeed = state.animationSpeed,
+                    size = 34.dp,
+                )
+            }
+        }
+
+        if (isRightSide) {
+            trayContent()
+            handleOrb()
+        } else {
+            handleOrb()
+            trayContent()
         }
     }
 }

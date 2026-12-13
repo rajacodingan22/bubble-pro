@@ -1,6 +1,6 @@
 {
   "name": "Bubble Pro",
-  "description": "Your entire multitasking experience in one place — real floating overlay bubble over other apps, interactive Dynamic Island mascot, workspaces, installed-app launcher, and theme studio. Gemini is optional and only active when you configure GEMINI_API_KEY in .env.",
-  "requestFramePermissions": ["SYSTEM_ALERT_WINDOW"],
-  "majorCapabilities": []
+  "description": "Your entire multitasking experience in one place — floating windows, interactive Dynamic Island mascot, workspaces, and theme studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

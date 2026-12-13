@@ -20,7 +20,7 @@ my-upload-key.jks
 *.jks
 *.keystore
 .android-preview/
+.aistudio/
 /BubblePro-debug.apk
 /BubblePro-release.apk
 /Bubble-Pro-v*.apk
-.aistudio/

@@ -67,6 +67,8 @@ fun BubbleScreen(
     onCloseWindow: (String) -> Unit,
     onToggleShowAllWindows: () -> Unit,
     onToggleBubbleDock: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onFloatToHome: () -> Unit,
     onOpenModal: (ActiveModal) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,6 +141,41 @@ fun BubbleScreen(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+
+        // System Overlay Action Strip
+        BubbleGlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 16.dp,
+            highlighted = !state.overlayPermissionGranted,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            onClick = {
+                if (state.overlayPermissionGranted) onFloatToHome() else onRequestOverlayPermission()
+            },
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.overlayPermissionGranted) "System Floating Windows Active" else "Overlay Permission Needed",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.5.sp),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = if (state.overlayPermissionGranted) "Tap to minimize app & float windows over Android" else "Tap to allow drawing floating windows over all apps",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                }
+                Text(
+                    text = if (state.overlayPermissionGranted) "Float" else "Grant",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = AccentMint,
+                )
+            }
         }
 
         // Favorites Section

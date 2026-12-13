@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -84,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -121,8 +121,10 @@ fun FloatingWindowOverlayLayer(
     sizeScale: Float,
     isPlayingMusic: Boolean,
     onTogglePlay: () -> Unit,
-    onDismiss: (String) -> Unit,
+    onToggleMinimize: (String) -> Unit,
+    onToggleSize: (String) -> Unit,
     onCloseTask: (String) -> Unit,
+    onOpenNativeFreeform: (AppKind) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (windows.isEmpty()) return
@@ -133,21 +135,25 @@ fun FloatingWindowOverlayLayer(
         val maxH = with(density) { maxHeight.toPx() }
 
         windows.take(2).forEachIndexed { index, window ->
-            val cardWidthDp = if (windows.size == 2 && layoutPreset != LayoutPresetKind.STACK_TOP_BOTTOM) {
-                (176 * sizeScale.coerceIn(0.85f, 1.15f)).dp
-            } else {
-                (260 * sizeScale.coerceIn(0.85f, 1.15f)).dp
+            val baseWidth = when {
+                window.isLarge -> 320f
+                windows.size == 2 && layoutPreset != LayoutPresetKind.STACK_TOP_BOTTOM -> 182f
+                else -> 268f
             }
-            val cardWpx = with(density) { cardWidthDp.toPx() }
-            val cardHpx = with(density) { 178.dp.toPx() }
+            val cardWidthDp = (baseWidth * sizeScale.coerceIn(0.85f, 1.15f)).dp
+            val bodyHeightDp = if (window.isLarge) 230.dp else 142.dp
+            val cardWpx = with(density) { if (window.isMinimized) 50.dp.toPx() else cardWidthDp.toPx() }
+            val cardHpx = with(density) { if (window.isMinimized) 50.dp.toPx() else (bodyHeightDp + 52.dp).toPx() }
 
             val initialX = when {
+                window.isMinimized -> (maxW - cardWpx - 14f).coerceAtLeast(10f)
                 windows.size == 1 -> (maxW - cardWpx) / 2f
                 layoutPreset == LayoutPresetKind.STACK_TOP_BOTTOM -> (maxW - cardWpx) / 2f
                 index == 0 -> 14f
                 else -> (maxW - cardWpx - 14f).coerceAtLeast(14f)
             }
             val initialY = when {
+                window.isMinimized -> maxH * (0.28f + index * 0.14f)
                 windows.size == 1 -> maxH * 0.28f
                 layoutPreset == LayoutPresetKind.STACK_TOP_BOTTOM && index == 0 -> maxH * 0.18f
                 layoutPreset == LayoutPresetKind.STACK_TOP_BOTTOM -> maxH * 0.44f
@@ -157,14 +163,17 @@ fun FloatingWindowOverlayLayer(
             DraggableFloatingWindowCard(
                 window = window,
                 cardWidth = cardWidthDp,
+                bodyHeight = bodyHeightDp,
                 initialX = initialX,
                 initialY = initialY,
                 maxBoundX = (maxW - cardWpx - 8f).coerceAtLeast(8f),
                 maxBoundY = (maxH - cardHpx - 90f).coerceAtLeast(60f),
                 isPlayingMusic = isPlayingMusic,
                 onTogglePlay = onTogglePlay,
-                onDismiss = { onDismiss(window.id) },
+                onToggleMinimize = { onToggleMinimize(window.id) },
+                onToggleSize = { onToggleSize(window.id) },
                 onCloseTask = { onCloseTask(window.id) },
+                onOpenNativeFreeform = { onOpenNativeFreeform(window.app) },
             )
         }
     }
@@ -174,597 +183,60 @@ fun FloatingWindowOverlayLayer(
 private fun DraggableFloatingWindowCard(
     window: FloatingWindowItem,
     cardWidth: androidx.compose.ui.unit.Dp,
+    bodyHeight: androidx.compose.ui.unit.Dp,
     initialX: Float,
     initialY: Float,
     maxBoundX: Float,
     maxBoundY: Float,
     isPlayingMusic: Boolean,
     onTogglePlay: () -> Unit,
-    onDismiss: () -> Unit,
+    onToggleMinimize: () -> Unit,
+    onToggleSize: () -> Unit,
     onCloseTask: () -> Unit,
+    onOpenNativeFreeform: () -> Unit,
 ) {
-    val accent = LocalStudioAccent.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val offsetX = remember(window.id, initialX) { Animatable(initialX) }
     var offsetY by remember(window.id, initialY) { mutableFloatStateOf(initialY) }
-    var isDragging by remember(window.id) { mutableStateOf(false) }
-    var ytPlaying by remember(window.id) { mutableStateOf(true) }
-    var chromeTabIndex by remember(window.id) { mutableIntStateOf(0) }
-    var translucentGlass by remember(window.id) { mutableStateOf(false) }
-
-    val glassTop = if (translucentGlass) Color(0xBD1B2340) else Color(0xF51B2340)
-    val glassBottom = if (translucentGlass) Color(0xBA0E1325) else Color(0xF50E1325)
 
     Box(
-        modifier = Modifier
-            .offset { IntOffset(offsetX.value.roundToInt(), offsetY.roundToInt()) }
-            .width(cardWidth)
-            .shadow(
-                elevation = if (isDragging) 30.dp else 22.dp,
-                shape = RoundedCornerShape(22.dp),
-                ambientColor = if (isDragging) AccentCyan else accent.glow,
-                spotColor = accent.primary,
-            )
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(glassTop, glassBottom)
-                )
-            )
-            .border(
-                width = if (isDragging) 1.6.dp else 1.2.dp,
-                color = if (isDragging) AccentCyan.copy(alpha = 0.85f) else accent.primary.copy(alpha = 0.58f),
-                shape = RoundedCornerShape(22.dp),
-            )
-            .pointerInput(window.id, maxBoundX, maxBoundY) {
-                detectDragGestures(
-                    onDragStart = {
-                        isDragging = true
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        val curX = offsetX.value
-                        val snapTarget = when {
-                            curX < 44f -> 8f
-                            curX > maxBoundX - 36f -> maxBoundX
-                            else -> curX
-                        }
-                        if (snapTarget != curX) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                offsetX.animateTo(
-                                    targetValue = snapTarget,
-                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-                                )
-                            }
-                        }
-                    },
-                    onDragCancel = { isDragging = false },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        offsetY = (offsetY + dragAmount.y).coerceIn(60f, maxBoundY)
-                        scope.launch {
-                            offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(8f, maxBoundX))
-                        }
-                    },
-                )
-            },
+        modifier = Modifier.offset { IntOffset(offsetX.value.roundToInt(), offsetY.roundToInt()) },
     ) {
-        Column(modifier = Modifier.padding(11.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    AppShortcutTile(app = window.app, size = 24.dp, cornerRadius = 7.dp)
-                    Text(
-                        text = window.app.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
-                        color = TextPrimary,
-                        maxLines = 1,
-                    )
+        FloatingWindowCardContent(
+            window = window,
+            cardWidth = cardWidth,
+            cardBodyHeight = bodyHeight,
+            isPlayingMusic = isPlayingMusic,
+            onTogglePlay = onTogglePlay,
+            onToggleMinimize = onToggleMinimize,
+            onToggleSize = onToggleSize,
+            onCloseTask = onCloseTask,
+            onOpenNativeFreeform = onOpenNativeFreeform,
+            onDragDelta = { dx, dy ->
+                offsetY = (offsetY + dy).coerceIn(60f, maxBoundY)
+                scope.launch {
+                    offsetX.snapTo((offsetX.value + dx).coerceIn(8f, maxBoundX))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            translucentGlass = !translucentGlass
-                        },
-                        modifier = Modifier.size(26.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Opacity,
-                            contentDescription = "Toggle Glass Opacity",
-                            tint = if (translucentGlass) AccentCyan else TextSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.OpenInFull,
-                            contentDescription = "Minimize Overlay",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    IconButton(onClick = onCloseTask, modifier = Modifier.size(26.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close Floating Window",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(15.dp),
+            },
+            onDragEnd = {
+                val curX = offsetX.value
+                val snapTarget = when {
+                    curX < 44f -> 8f
+                    curX > maxBoundX - 36f -> maxBoundX
+                    else -> curX
+                }
+                if (snapTarget != curX) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = snapTarget,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
                         )
                     }
                 }
-            }
-            Text(
-                text = window.subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.height(7.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(116.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF080C18))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
-            ) {
-                when (window.app) {
-                    AppKind.YOUTUBE -> {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_floating_preview),
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.28f))
-                                .clickable { ytPlaying = !ytPlaying },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.65f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (ytPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Toggle Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth(0.64f)
-                                .height(3.dp)
-                                .background(Color(0xFFFF2424))
-                        )
-                    }
-
-                    AppKind.SPOTIFY -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_album_good_days),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "Good Days",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                )
-                                GlowingWaveform(
-                                    isAnimating = isPlayingMusic,
-                                    barCount = 6,
-                                    maxBarHeight = 16.dp,
-                                    modifier = Modifier.width(46.dp),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1ED760))
-                                    .clickable(onClick = onTogglePlay),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlayingMusic) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Toggle Spotify",
-                                    tint = Color(0xFF0A1016),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    AppKind.CHROME -> {
-                        val tabs = listOf("Compose", "Design", "Docs")
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                tabs.forEachIndexed { idx, label ->
-                                    val selected = idx == chromeTabIndex
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (selected) accent.primary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.08f))
-                                            .clickable { chromeTabIndex = idx }
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = TextPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.White.copy(alpha = 0.06f))
-                                    .padding(8.dp),
-                            ) {
-                                Text(
-                                    text = "https://bubble.pro/${tabs[chromeTabIndex].lowercase()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = AccentCyan,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    AppKind.CALCULATOR -> {
-                        var calcDisplay by remember(window.id) { mutableStateOf("0") }
-                        var storedOperand by remember(window.id) { mutableStateOf<Double?>(null) }
-                        var pendingOp by remember(window.id) { mutableStateOf<String?>(null) }
-                        var startNew by remember(window.id) { mutableStateOf(true) }
-
-                        fun pressKey(key: String) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            when (key) {
-                                "C" -> {
-                                    calcDisplay = "0"
-                                    storedOperand = null
-                                    pendingOp = null
-                                    startNew = true
-                                }
-                                "+", "-", "×", "÷" -> {
-                                    // Evaluate any pending operation first so
-                                    // 2+3+4= computes (2+3)+4 instead of dropping work.
-                                    val currentValue = calcDisplay.replace(',', '.').toDoubleOrNull() ?: 0.0
-                                    val left = storedOperand
-                                    storedOperand = if (left != null && pendingOp != null && !startNew) {
-                                        when (pendingOp) {
-                                            "+" -> left + currentValue
-                                            "-" -> left - currentValue
-                                            "×" -> left * currentValue
-                                            "÷" -> if (currentValue != 0.0) left / currentValue else 0.0
-                                            else -> currentValue
-                                        }
-                                    } else {
-                                        currentValue
-                                    }
-                                    pendingOp = key
-                                    startNew = true
-                                }
-                                "=" -> {
-                                    val left = storedOperand
-                                    val right = calcDisplay.toDoubleOrNull()
-                                    if (left != null && right != null && pendingOp != null) {
-                                        val res = when (pendingOp) {
-                                            "+" -> left + right
-                                            "-" -> left - right
-                                            "×" -> left * right
-                                            "÷" -> if (right != 0.0) left / right else 0.0
-                                            else -> right
-                                        }
-                                        calcDisplay = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(java.util.Locale.US, "%.2f", res)
-                                        storedOperand = null
-                                        pendingOp = null
-                                        startNew = true
-                                    }
-                                }
-                                else -> {
-                                    calcDisplay = if (startNew || calcDisplay == "0") key else (calcDisplay + key).take(10)
-                                    startNew = false
-                                }
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = pendingOp ?: "",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                    color = AccentCyan,
-                                )
-                                Text(
-                                    text = calcDisplay,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                )
-                            }
-                            listOf(
-                                listOf("7", "8", "9", "÷"),
-                                listOf("4", "5", "6", "×"),
-                                listOf("1", "2", "3", "-"),
-                                listOf("C", "0", "=", "+"),
-                            ).forEach { row ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    row.forEach { key ->
-                                        val isOp = key in listOf("÷", "×", "-", "+", "=")
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(
-                                                    when {
-                                                        key == "=" -> accent.primary.copy(alpha = 0.78f)
-                                                        isOp -> accent.primary.copy(alpha = 0.28f)
-                                                        key == "C" -> Color(0x33EF4444)
-                                                        else -> Color.White.copy(alpha = 0.08f)
-                                                    }
-                                                )
-                                                .clickable { pressKey(key) },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = key,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                ),
-                                                color = TextPrimary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    AppKind.NOTES -> {
-                        val checklist = remember(window.id) {
-                            mutableStateListOf(
-                                "Sync Island lyrics" to true,
-                                "Test 120Hz spring" to false,
-                                "Ship cosmic glass" to false,
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = "Quick Checklist",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
-                                color = Color(0xFFFBBF24),
-                            )
-                            checklist.forEachIndexed { idx, (task, done) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(Color.White.copy(alpha = if (done) 0.04f else 0.08f))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            checklist[idx] = task to !done
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(if (done) AccentMint else Color.Transparent)
-                                            .border(1.dp, if (done) AccentMint else TextSecondary, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (done) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(9.dp))
-                                        }
-                                    }
-                                    Text(
-                                        text = task,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.5.sp,
-                                            textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None,
-                                        ),
-                                        color = if (done) TextSecondary else TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    AppKind.MAPS -> {
-                        var ecoRoute by remember(window.id) { mutableStateOf(false) }
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawRect(color = Color(0xFF0A1424))
-                                // Subtle grid
-                                val step = 20.dp.toPx()
-                                var x = 0f
-                                while (x < size.width) {
-                                    drawLine(Color.White.copy(alpha = 0.05f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                                    x += step
-                                }
-                                var y = 0f
-                                while (y < size.height) {
-                                    drawLine(Color.White.copy(alpha = 0.05f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                                    y += step
-                                }
-                                val routePath = Path().apply {
-                                    moveTo(size.width * 0.14f, size.height * 0.78f)
-                                    quadraticTo(
-                                        size.width * if (ecoRoute) 0.35f else 0.55f,
-                                        size.height * if (ecoRoute) 0.25f else 0.70f,
-                                        size.width * 0.84f,
-                                        size.height * 0.26f,
-                                    )
-                                }
-                                drawPath(
-                                    path = routePath,
-                                    color = if (ecoRoute) AccentMint else AccentCyan,
-                                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-                                )
-                                drawCircle(AccentCyan, radius = 5.dp.toPx(), center = Offset(size.width * 0.14f, size.height * 0.78f))
-                                drawCircle(Color(0xFFF472B6), radius = 5.dp.toPx(), center = Offset(size.width * 0.84f, size.height * 0.26f))
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(7.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(Color(0xD80A0F1F))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        ecoRoute = !ecoRoute
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (ecoRoute) "15 min • Eco" else "12 min • Fastest",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                    color = if (ecoRoute) AccentMint else AccentCyan,
-                                )
-                                Text(
-                                    text = "Switch",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                    color = TextSecondary,
-                                )
-                            }
-                        }
-                    }
-
-                    AppKind.DISCORD, AppKind.TELEGRAM -> {
-                        var lastReply by remember(window.id) {
-                            mutableStateOf(
-                                if (window.app == AppKind.DISCORD) "Preview — buka Discord asli dari tile untuk chat nyata"
-                                else "Preview — buka ${window.app.title} asli dari tile"
-                            )
-                        }
-                        val quickReplies = listOf("On it!", "Looks great", "Synced")
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(window.app.accentColor.copy(alpha = 0.22f))
-                                    .border(1.dp, window.app.accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = lastReply,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                                    color = TextPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                quickReplies.forEach { reply ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(Color.White.copy(alpha = 0.09f))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                lastReply = "You: $reply"
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = reply,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = AccentCyan,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            },
+        )
     }
 }
 
@@ -1023,99 +495,15 @@ fun BubbleProModalHost(
                     ) {
                         Text("Clear Active Floating Windows (${state.activeWindows.size})")
                     }
-                    OutlinedButton(
-                        onClick = { viewModel.toggleOverlayPermission() },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                state.overlayServiceRunning -> "Floating Bubble (Atas Aplikasi Lain): AKTIF — Ketuk untuk Matikan"
-                                state.overlayPermissionGranted -> "Floating Bubble: Izin Ada — Ketuk untuk Aktifkan"
-                                else -> "Floating Bubble: Beri Izin Overlay di Pengaturan"
-                            },
-                            color = TextPrimary,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.openModal(ActiveModal.ASK_BUBBI) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            text = if (state.geminiConfigured) "Ask Bubbi — Gemini (AI asli)" else "Ask Bubbi — Gemini (belum ada API key)",
-                            color = TextPrimary,
-                        )
-                    }
-                    Text(
-                        text = "Sumber musik: ${state.musicSourceLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                }
-
-                ActiveModal.ASK_BUBBI -> {
-                    ModalTitle("Ask Bubbi — Gemini", "Jawaban dari Google Gemini API (bukan jawaban palsu)")
-                    if (!state.geminiConfigured) {
-                        Text(
-                            text = "GEMINI_API_KEY belum ada di .env. Buat file .env di root proyek berisi:\nGEMINI_API_KEY=<key Anda>\nlalu rebuild. Selama belum dikonfigurasi, fitur ini nonaktif secara jujur.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = state.geminiQuestion,
-                        onValueChange = viewModel::updateGeminiQuestion,
-                        label = { Text("Tulis pertanyaan...") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            focusedLabelColor = AccentCyan,
-                            unfocusedLabelColor = TextSecondary,
-                        ),
-                    )
-                    Button(
-                        onClick = viewModel::askGemini,
-                        enabled = !state.geminiLoading && state.geminiQuestion.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = accent.primary),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(if (state.geminiLoading) "Menghubungi Gemini..." else "Kirim ke Gemini")
-                    }
-                    if (state.geminiAnswer.isNotBlank()) {
-                        BubbleGlassCard(cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
-                            Text(state.geminiAnswer, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
-                        }
-                    }
                 }
 
                 ActiveModal.COMPATIBILITY -> {
                     ModalTitle("Device Compatibility", "Android Multitasking Readiness")
                     listOf(
-                        "Floating Window Overlay API" to when {
-                            state.overlayServiceRunning -> "Running — bubble nyata di atas aplikasi lain"
-                            state.overlayPermissionGranted -> "Izin diberikan — bubble siap jalan"
-                            else -> "Belum diberikan (ketuk Permissions di Settings)"
-                        },
-                        "Android Version" to "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE ?: "?"})",
-                        "RAM (used / total)" to state.ramUsageLabel,
-                        "Free Storage" to state.freeStorageLabel,
-                        "Battery" to if (state.batteryPercent < 0) "--%" else {
-                            "${state.batteryPercent}%" + if (state.isCharging) " • Charging" else ""
-                        },
-                        "Notification Island Bridge" to if (state.notificationAccessEnabled) {
-                            "Aktif — ${state.capturedNotifications.size} notifikasi asli tertangkap"
-                        } else {
-                            "Belum diberikan (Notification Access)"
-                        },
-                        "Accessibility Gesture Engine" to if (state.accessibilityServiceEnabled) {
-                            "Aktif di Pengaturan sistem"
-                        } else {
-                            "Belum diberikan (Accessibility)"
-                        },
+                        "Floating Window Overlay API" to "Supported",
+                        "Dynamic Island Safe Insets" to "Calibrated",
+                        "Spring Physics Engine (120Hz)" to "Enabled",
+                        "RAM Overhead Allocation" to "2.8 GB Available",
                     ).forEach { (feature, status) ->
                         BubbleGlassCard(cornerRadius = 14.dp, contentPadding = PaddingValues(12.dp)) {
                             Row(
@@ -1173,64 +561,34 @@ fun BubbleProModalHost(
                 }
 
                 ActiveModal.GESTURE_MAPPING -> {
-                    ModalTitle("Gesture Mapping", "Ketuk kartu untuk rotasi aksi; uji langsung di Dynamic Island")
+                    ModalTitle("Gesture Mapping", "Tap or Double-Tap the Dynamic Island to test")
                     val actions = listOf("Expand Dynamic Island", "Cycle Bubbi Expression", "Toggle Music Playback", "Toggle Floating Dock")
-                    fun nextAction(current: String): String =
-                        actions[(actions.indexOf(current).coerceAtLeast(0) + 1) % actions.size]
-                    val gestureRows = listOf(
-                        Triple("Tap", state.tapGestureAction) {
-                            viewModel.updateGestures(nextAction(state.tapGestureAction), state.doubleTapGestureAction, state.longPressGestureAction)
-                        },
-                        Triple("Double-Tap", state.doubleTapGestureAction) {
-                            viewModel.updateGestures(state.tapGestureAction, nextAction(state.doubleTapGestureAction), state.longPressGestureAction)
-                        },
-                        Triple("Long-Press", state.longPressGestureAction) {
-                            viewModel.updateGestures(state.tapGestureAction, state.doubleTapGestureAction, nextAction(state.longPressGestureAction))
-                        },
-                    )
-                    gestureRows.forEach { (gesture, currentAction, onCycle) ->
+                    Text("Double-Tap Action: ${state.doubleTapGestureAction}", color = AccentCyan, style = MaterialTheme.typography.bodyMedium)
+                    actions.forEach { action ->
+                        val selected = state.doubleTapGestureAction == action
                         BubbleGlassCard(
+                            highlighted = selected,
                             cornerRadius = 14.dp,
                             contentPadding = PaddingValues(12.dp),
-                            onClick = onCycle,
+                            onClick = { viewModel.updateGestures(state.tapGestureAction, action, state.longPressGestureAction) },
                         ) {
-                            Column {
-                                Text(gesture, style = MaterialTheme.typography.labelMedium, color = AccentCyan)
-                                Text(currentAction, color = Color.White, style = MaterialTheme.typography.titleMedium)
-                                Text("Ketuk untuk aksi berikutnya", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            }
+                            Text(action, color = Color.White, style = MaterialTheme.typography.titleMedium)
                         }
                     }
                 }
 
                 ActiveModal.NOTIFICATIONS_PREVIEW -> {
-                    ModalTitle(
-                        "Island Notifications",
-                        if (state.notificationAccessEnabled) {
-                            "Notifikasi asli yang tertangkap listener perangkat ini"
-                        } else {
-                            "Aktifkan Notification Access agar notifikasi asli tertangkap"
-                        },
-                    )
-                    if (state.capturedNotifications.isEmpty()) {
-                        Text(
-                            text = if (state.notificationAccessEnabled) {
-                                "Belum ada notifikasi tertangkap sesi ini. Kirim notifikasi apa pun (chat/email) lalu kembali ke sini — daftar diperbarui dari NotificationListenerService asli."
-                            } else {
-                                "Notification Access belum diberikan. Buka Settings → Permissions → Notification Island Bridge, aktifkan Bubble Pro, lalu kembali."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                    }
-                    state.capturedNotifications.forEach { notification ->
-                        val timeLabel = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                            .format(java.util.Date(notification.timeMillis))
+                    ModalTitle("Island Notifications", "Tap any alert to test it live on Dynamic Island")
+                    listOf(
+                        Triple("Discord • #design-lab", "New mockup feedback ready", "Discord Alert"),
+                        Triple("Calendar • Focus Block", "Starts in 15 minutes", "Focus in 15m"),
+                        Triple("Battery Guard", "78% • Optimal thermal state", "Battery 78%"),
+                    ).forEach { (title, body, islandShort) ->
                         BubbleGlassCard(
                             cornerRadius = 14.dp,
                             contentPadding = PaddingValues(12.dp),
                             onClick = {
-                                viewModel.showIslandToast(notification.title.take(40))
+                                viewModel.showIslandToast(islandShort)
                                 viewModel.dismissModal()
                             },
                         ) {
@@ -1240,17 +598,8 @@ fun BubbleProModalHost(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "${notification.title} • $timeLabel",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary,
-                                    )
-                                    Text(notification.text, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                                    Text(
-                                        notification.packageName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
-                                    )
+                                    Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text(body, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                                 }
                                 Text(
                                     text = "Ping Island",
@@ -1413,42 +762,69 @@ fun BubbleProModalHost(
                 ActiveModal.SETTINGS_DETAIL -> {
                     when (state.settingsDetailTitle) {
                         "Permissions" -> {
-                            ModalTitle("System Permissions", "Native multitasking & live Dynamic Island routing")
-                            QuickToggleRow(
-                                label = "Display Over Other Apps (Floating Bubble)",
-                                checked = state.overlayServiceRunning,
-                                onToggle = viewModel::toggleOverlayPermission,
-                            )
-                            Text(
-                                text = if (state.overlayPermissionGranted) {
-                                    "Izin overlay diberikan sistem. Toggle menjalankan/mematikan service bubble nyata."
-                                } else {
-                                    "Izin belum diberikan — toggle membuka Pengaturan sistem."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                            )
+                            val modalContext = LocalContext.current
+                            ModalTitle("System Permissions", "Required to float Dynamic Island & Windows across Android")
+                            BubbleGlassCard(
+                                highlighted = state.overlayPermissionGranted,
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(13.dp),
+                                onClick = { viewModel.openOverlayPermissionSettings(modalContext) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Display Over Other Apps", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                        Text(
+                                            text = if (state.overlayPermissionGranted) "Active • Floating across all Android apps" else "Tap to grant Android overlay permission",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.overlayPermissionGranted) AccentMint else AccentCyan,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (state.overlayPermissionGranted) "Manage" else "Grant",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                            BubbleGlassCard(
+                                highlighted = state.notificationAccessEnabled,
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(13.dp),
+                                onClick = { viewModel.openNotificationAccessSettings(modalContext) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Notification Island Bridge", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                        Text(
+                                            text = if (state.notificationAccessEnabled) "Connected • Live alerts mirror to Island" else "Tap to bridge system notifications to Island",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.notificationAccessEnabled) AccentMint else TextSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (state.notificationAccessEnabled) "Connected" else "Enable",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = AccentCyan,
+                                    )
+                                }
+                            }
                             QuickToggleRow(
                                 label = "Accessibility Gesture Engine",
                                 checked = state.accessibilityServiceEnabled,
                                 onToggle = viewModel::toggleAccessibilityService,
                             )
-                            QuickToggleRow(
-                                label = "Notification Island Bridge",
-                                checked = state.notificationAccessEnabled,
-                                onToggle = viewModel::toggleNotificationAccess,
-                            )
                         }
 
                         "Battery", "Battery Optimization" -> {
-                            ModalTitle(
-                                "Battery Optimization",
-                                if (state.batteryPercent < 0) "Baterai: --%" else {
-                                    "Baterai asli: ${state.batteryPercent}%" +
-                                        if (state.isCharging) " • Charging" else "" +
-                                        " • RAM ${state.ramUsageLabel} • Storage ${state.freeStorageLabel}"
-                                },
-                            )
+                            ModalTitle("Battery Optimization", "Current battery: 78% • 1h 20m remaining")
                             listOf(
                                 "Turbo 120Hz" to "Max spring responsiveness & live shaders",
                                 "Balanced" to "Adaptive refresh rate with cosmic idle sleep",

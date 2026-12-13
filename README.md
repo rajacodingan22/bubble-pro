@@ -2,21 +2,15 @@
 
 Universal Multitasking Experience for Android — floating Bubble Dock, Dynamic Island dengan lirik musik, app drawer, workspace, app pair, dan theme studio.
 
-- Package: `com.projectbubble.pro` (rilis awal) / `com.aistudio.bubblepro.xkmqvr` (build v1.2.0 dari repo ini)
-- Android 15+ (API 35+) untuk rilis awal; build v1.2.0 mendukung API 24+
+- Package: `com.projectbubble.pro` (rilis awal) / `com.aistudio.bubblepro.xkmqvr` (build dari repo ini)
+- Android 15+ (API 35+) untuk rilis awal; build dari repo ini mendukung API 24+
 - Lisensi rilis Play Store: Rp19.900 one-time
 
 Download APK terbaru di tab **Releases**, lalu install di HP (izinkan "install from unknown source" untuk browser/file manager kamu).
 
-## v1.2.0 — fitur nyata (bukan mock)
+## v1.2.1
 
-- Floating bubble sistem asli di atas aplikasi lain (`SYSTEM_ALERT_WINDOW` + foreground service), dengan panel berisi aplikasi launcher asli perangkat
-- Tile aplikasi membuka aplikasi terinstall sungguhan (freeform bila didukung); kartu in-app dilabeli "preview" karena Android tidak bisa menanam window aplikasi lain
-- Statistik perangkat asli: RAM, baterai/charging, dan storage dari sistem
-- Izin overlay/accessibility/notification dibaca dari Pengaturan sistem; Privacy Shield memakai `FLAG_SECURE`
-- Musik diputar MediaPlayer dari library MediaStore perangkat (fallback: audio generatif bundel)
-- Backup menulis file JSON nyata ke storage aplikasi
-- Ask Bubbi (Gemini) aktif hanya bila `GEMINI_API_KEY` dikonfigurasi di file `.env` (lihat `.env.example`), jika tidak dinonaktifkan secara eksplisit tanpa jawaban palsu
+Update runtime: BubbleRuntimeController baru, system overlay service diperluas (Dynamic Island, edge Bubble Dock, dan floating windows di atas aplikasi lain), notification listener bridge baru, dan konten kartu floating window yang diperbarui — dibangun dan dirilis dari source repo ini.
 
 ## Build dari source
 
